@@ -34,9 +34,10 @@ provider-neutral models in `Core/Nexus`.
   falls back to v3 page-local filtering if GraphQL changes.
 - v3 is marked **Experimental** by Nexus. Endpoints may change; keep the adapter
   and contract tests updated.
-- The download-link endpoint may return `403` for free accounts even with a valid
-  API key. The correct fallback is opening the mod page in a browser; the app
-  does not attempt to bypass this.
+- The v3 download-link endpoint may return `403` even with a valid API key.
+  When updating one mod from the Installed page, MK opens the Nexus Files tab
+  if the request returns `403` or succeeds without a usable link. MK handles
+  `401` separately: it reports the authentication error and then attempts to open the Files tab.
 - The game domain used here is `scavprototype`, based on the current CU Nexus
   community URL. It is editable in Settings because the domain can differ after
   a release-page migration.
@@ -80,8 +81,9 @@ NXM 是 Nexus 文件页“Mod manager download”生成的 `nxm://` 链接。MK 
 - 已运行时，第二个进程通过命名管道把 NXM 转发给当前实例；
 - 未运行时，`--nxm "<url>"` 或协议启动会进入同一处理链；
 - 处理链使用 v1 `download_link.json`，带 NXM 的 `key`/`expires`，不把短期密钥写入日志；
-- 403 时打开 Nexus 文件页，附带 `file_id`（可解析时）与 `nmm=1`，让用户完成 Slow download；
-- 免费账号拿不到直链时不会绕过限制。
+- 已安装页单项更新回退到 Nexus 文件页时，可解析的 `file_id` 用于定位目标文件。使用 NXM 时加 `nmm=1`，点击 **Slow Download** 并允许浏览器将链接交给 MK；
+- 选择“暂不”时打开普通文件页，省略 `nmm=1`。手动下载压缩包后，将其拖回 MK 更新；
+- 文件页打开失败时只报告开页错误。
 
 旧版曾提供“粘贴 NXM 测试框”；当前入口只有协议、命令行和单实例转发。
 

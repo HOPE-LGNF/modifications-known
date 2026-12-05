@@ -200,7 +200,7 @@ dotnet publish src/ModificationsKnown.App -c Release \
   2. 将旧包移到同盘暂存目录（支持跨卷备份）；
   3. 可选复制一份备份到 `%APPDATA%\ModificationsKnown\backups`；
   4. 安装失败时恢复旧目录。
-- 免费账号拿不到直链时，会打开带 `file_id` 与 `nmm=1` 的 Nexus 文件页。
+- 单项更新时，如果直链请求返回 403，或请求成功但没有可用链接，MK 会打开 Nexus 文件页，并尽量用 `file_id` 定位文件。使用 NXM 时点击 **Slow Download**，允许浏览器打开 MK；选择“暂不”时，在普通文件页手动下载压缩包，再拖回 MK 更新。
 
 备份目录不会自动清理；确认新版本稳定后可手动删除旧备份。
 

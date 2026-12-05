@@ -99,7 +99,7 @@ src/
 
 - `ShellViewModel`：导航、启动/关闭、NXM 分发、Toast、设置深链、`ModsChanged` 通知；`SetStatus` = 结果（活动+Toast），`ReportProgress` = 仅状态栏。
 - `GameProcessMonitor`：按 exe 路径检测实例进程；启动后 350ms 快速轮询，最多 20 秒。
-- `DiscoverViewModel`：搜索/详情/下载/NXM/更新预检；403 文件页携带 `file_id` + `nmm=1`。
+- `DiscoverViewModel`：搜索/详情/下载/NXM/更新预检；文件页尽量带 `file_id`，仅在使用 NXM 时加 `nmm=1`。
 - `InstalledViewModel`：扫描、启停、更新检查、单项/一键更新、BepInEx 状态。
 - `PackageUpdateService`（Infrastructure）：同盘暂存、跨卷备份、全成功提交、失败恢复、附属文件与内容校验。
 - `SettingsViewModel`：实例、BepInEx 安装/卸载、NXM 注册、API Key、启动器更新、深链焦点。
@@ -141,7 +141,8 @@ src/
 
 - 下载/更新前检测“非 Premium + 未注册 NXM”，弹提醒框，带“NXM 是什么？”说明。
 - 点“去注册 NXM”复用设置页注册流程（含覆盖确认/备份）。
-- 403 页始终带 `nmm=1`，尽量解析 legacy `file_id`。
+- 已安装页单项更新请求 v3 直链时，403 或成功但没有可用链接都会转到 Nexus 文件页，尽量带上 legacy `file_id`。使用 NXM 时加 `nmm=1`，点击 **Slow Download** 并允许浏览器打开 MK；选择“暂不”时打开普通文件页，手动下载压缩包后拖回 MK 更新。
+- 文件页打开失败时只报告开页错误。401 单独按认证错误处理。
 - NXM 到达时不再强制跳转“模组发现”。
 
 ### 实例 / BepInEx
@@ -342,7 +343,7 @@ Beta Release：https://github.com/HOPE-LGNF/modifications-known/releases/tag/v0.
 2. Windows 真机回归 BepInEx 卸载（两步确认/倒计时/运行中拦截）；
 3. 启动器自更新替换/重启与失败表现；
 4. 多 DPI/多屏标题栏、启动等待与进程检测；
-5. 免费账号更新回退页 file_id/nmm=1 与一键更新跳过行为。
+5. 免费账号单项更新的 NXM 回传与“暂不”后的手动归档更新，以及一键更新的跳过行为。
 
 请遵守：
 - 不要主动启动 GUI，不要抢焦点；只构建/测试/发布，用户自己运行。

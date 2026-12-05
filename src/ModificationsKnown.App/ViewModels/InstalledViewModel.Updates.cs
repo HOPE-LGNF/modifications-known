@@ -179,11 +179,13 @@ public partial class InstalledViewModel
         if (match is null) return false;
 
         var domain = _settings.Current.NexusGameDomain;
-        LatestFile? latestForPage = null;
+        var useNxm = _openNexusWithNxm;
+        var updateLinks = new InstalledUpdateLinks(_nexus, _logger, _shell.SetStatus, OpenInBrowser);
+        LatestFile? latest = null;
         _logger.Info($"[Update] start package={item.Mod.PackageId} installed={item.Mod.UpdateVersion ?? "unknown"} match={match.GameScopedId}/{match.ModUid}");
         try
         {
-            if (!_latestFiles.TryGetValue(item.Mod.PackageId, out var latest))
+            if (!_latestFiles.TryGetValue(item.Mod.PackageId, out latest))
             {
                 latest = await _updateResolver.ResolveLatestAsync(match);
                 if (latest is null)
@@ -195,7 +197,6 @@ public partial class InstalledViewModel
                 _latestFiles[item.Mod.PackageId] = latest;
             }
 
-            latestForPage = latest;
             var file = latest.File;
             var version = latest.Version;
             var effectiveVersion = latest.EffectiveVersion;
@@ -208,20 +209,8 @@ public partial class InstalledViewModel
                 return false;
             }
 
-            var links = await _nexus.GetDownloadLinksAsync(domain, version.GameScopedId);
-            _logger.Info($"[Update] download links for fileVersion={version.GameScopedId}: {links.Count}");
-            var link = links.FirstOrDefault(candidate =>
-                Uri.TryCreate(candidate.Url, UriKind.Absolute, out _));
-            if (link is null)
-            {
-                _shell.SetStatus(
-                    _openNexusWithNxm
-                        ? $"Nexus 没有为「{item.Name}」返回直链；已打开 Nexus 文件页，可使用 NXM 接管。"
-                        : $"Nexus 没有为「{item.Name}」返回直链，且暂未使用 NXM；已打开普通 Nexus 文件页，请点击 Slow Download 下载压缩包，再拖入 MK 更新。",
-                    StatusKind.Warning);
-                await OpenNexusFilePageAsync(match, domain, latest);
-                return false;
-            }
+            var link = await updateLinks.GetOrOpenFilePageAsync(domain, match, latest, item.Name, useNxm);
+            if (link is null) return false;
 
             if (askConfirmation)
             {
@@ -276,7 +265,7 @@ public partial class InstalledViewModel
             _logger.Warn($"[Update] Nexus API failed status={exception.StatusCode} message={exception.Message}");
             _shell.SetStatus(exception.Message, StatusKind.Error);
             if (exception.StatusCode is 401 or 403)
-                await OpenNexusFilePageAsync(match, domain, latestForPage);
+                await updateLinks.TryOpenFilePageAsync(domain, match, latest, useNxm);
             return false;
         }
         catch (Exception exception)
@@ -286,60 +275,10 @@ public partial class InstalledViewModel
         }
     }
 
-    private async Task OpenNexusFilePageAsync(
-        NexusMatch match,
-        string domain,
-        LatestFile? latest)
+    private void OpenInBrowser(string url)
     {
-        var url = $"https://www.nexusmods.com/{domain}/mods/{match.GameScopedId}?tab=files";
-        long? legacyFileId = null;
-        try
-        {
-            if (latest is not null)
-            {
-                legacyFileId = await _nexus.GetLegacyFileIdAsync(
-                    domain,
-                    match.GameScopedId,
-                    latest.Version.Name,
-                    latest.EffectiveVersion,
-                    latest.Version.UploadedAt);
-
-                if (legacyFileId is null)
-                {
-                    legacyFileId = await _nexus.GetLegacyFileIdAsync(
-                        domain,
-                        match.GameScopedId,
-                        latest.File.Name,
-                        latest.EffectiveVersion,
-                        latest.File.LastUploadedAt);
-                }
-            }
-        }
-        catch (Exception exception)
-        {
-            _logger.Warn($"[Update] legacy file id lookup failed: {exception.Message}");
-        }
-
-        if (legacyFileId is not null)
-            url += $"&file_id={legacyFileId.Value}";
-        else
-            _logger.Warn("[Update] no legacy file id; opening file page without file_id");
-
-        if (_openNexusWithNxm)
-            url += "&nmm=1";
-
-        _logger.Info($"[Update] nxm={_openNexusWithNxm} opening {url}");
-
-        try
-        {
-            var process = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            _logger.Info($"[Update] Process.Start returned pid={process?.Id.ToString() ?? "null"}");
-        }
-        catch (Exception exception)
-        {
-            _logger.Error("[Update] failed to open Nexus file page", exception);
-            _shell.SetStatus($"打开浏览器失败：{exception.Message}", StatusKind.Error);
-        }
+        using var process = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        _logger.Info($"[Update] Process.Start returned pid={process?.Id.ToString() ?? "null"}");
     }
 
     private void ClearUpdate(InstalledModItemViewModel item)
