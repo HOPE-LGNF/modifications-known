@@ -17,7 +17,8 @@ public partial class ConfirmDialog : DialogWindow
         string confirmText,
         string cancelText,
         bool showCancel,
-        bool danger = false)
+        bool danger = false,
+        string? warning = null)
         : this()
     {
         Title = title;
@@ -31,6 +32,8 @@ public partial class ConfirmDialog : DialogWindow
             TitleText.Classes.Add("danger-title");
             ConfirmButton.Classes.Remove("Primary");
             ConfirmButton.Classes.Add("Danger");
+            WarningText.Text = warning;
+            WarningText.IsVisible = !string.IsNullOrEmpty(warning);
         }
 
         Opened += (_, _) => ConfirmButton.Focus();

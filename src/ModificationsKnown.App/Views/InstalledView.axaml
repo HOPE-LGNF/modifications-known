@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="using:ModificationsKnown.App.Views"
+             xmlns:vm="using:ModificationsKnown.App.ViewModels"
              x:Class="ModificationsKnown.App.Views.InstalledView">
     <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="12">
 
@@ -276,6 +277,9 @@
                                                                       IsVisible="{Binding HasUpdate}"
                                                                       Command="{Binding UpdateCommand}" />
                                                             <Separator />
+                                                            <MenuItem Header="打开目录"
+                                                                      ToolTip.Tip="{Binding PackagePath}"
+                                                                      Command="{Binding OpenDirectoryCommand}" />
                                                             <MenuItem Header="在 Nexus 打开"
                                                                       IsVisible="{Binding IsNexusMatched}"
                                                                       Command="{Binding OpenNexusCommand}" />
@@ -285,11 +289,13 @@
                                                                       IsVisible="{Binding CanAdopt}"
                                                                       Command="{Binding AdoptCommand}" />
                                                             <Separator />
-                                                            <MenuItem Header="卸载托管文件"
+                                                            <MenuItem Header="解除托管"
+                                                                      ToolTip.Tip="{x:Static vm:InstalledModItemViewModel.UninstallDescription}"
                                                                       Foreground="{DynamicResource DangerBrush}"
                                                                       IsVisible="{Binding CanDelete}"
                                                                       Command="{Binding UninstallCommand}" />
-                                                            <MenuItem Header="删除整个目录"
+                                                            <MenuItem Header="删除模组"
+                                                                      ToolTip.Tip="{x:Static vm:InstalledModItemViewModel.DeleteWholeDescription}"
                                                                       Foreground="{DynamicResource DangerBrush}"
                                                                       IsVisible="{Binding CanDeleteWhole}"
                                                                       Command="{Binding DeleteWholeCommand}" />
@@ -339,6 +345,9 @@
                                                            TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Button Classes="Ghost" Content="打开目录"
+                                                        ToolTip.Tip="{Binding PackagePath}"
+                                                        Command="{Binding OpenDirectoryCommand}" />
                                                 <Button Classes="Ghost" Content="更新"
                                                         IsVisible="{Binding HasUpdate}"
                                                         Command="{Binding UpdateCommand}" />
@@ -350,10 +359,12 @@
                                                 <Button Classes="Ghost" Content="接管"
                                                         IsVisible="{Binding CanAdopt}"
                                                         Command="{Binding AdoptCommand}" />
-                                                <Button Classes="Danger" Content="卸载托管"
+                                                <Button Classes="Danger" Content="解除托管"
+                                                        ToolTip.Tip="{x:Static vm:InstalledModItemViewModel.UninstallDescription}"
                                                         IsVisible="{Binding CanDelete}"
                                                         Command="{Binding UninstallCommand}" />
-                                                <Button Classes="Danger" Content="删除"
+                                                <Button Classes="Danger" Content="删除模组"
+                                                        ToolTip.Tip="{x:Static vm:InstalledModItemViewModel.DeleteWholeDescription}"
                                                         IsVisible="{Binding CanDeleteWhole}"
                                                         Command="{Binding DeleteWholeCommand}" />
                                                 <CheckBox Content="启用"

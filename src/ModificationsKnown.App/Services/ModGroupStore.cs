@@ -15,9 +15,9 @@ public sealed class ModGroupStore
     private readonly object _gate = new();
     private Dictionary<string, List<ModGroup>>? _cache;
 
-    public ModGroupStore()
+    public ModGroupStore(string? path = null)
     {
-        _path = Path.Combine(AppPaths.RootDirectory, "mod-groups.json");
+        _path = path ?? Path.Combine(AppPaths.RootDirectory, "mod-groups.json");
     }
 
     public IReadOnlyList<ModGroup> Get(string gameDirectory)

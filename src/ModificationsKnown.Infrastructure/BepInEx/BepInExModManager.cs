@@ -499,7 +499,9 @@ public sealed class BepInExModManager : IModManager
         CancellationToken cancellationToken)
     {
         if (!mod.IsManaged || mod.Manifest is null)
-            return OperationResult.Fail("这个包没有安装清单，只能使用“删除整个目录”。");
+            return OperationResult.Fail(mod.CanDeleteWhole
+                ? "此模组没有有效的安装清单。如需删除整个模组目录，请使用“删除模组”。"
+                : "此模组没有有效的安装清单，无法解除托管。");
 
         if (!IsSafePackage(installation, mod, allowRoot: false, out var error))
             return OperationResult.Fail(error);

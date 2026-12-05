@@ -12,7 +12,7 @@ public interface IUserDialogService
 {
     Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消");
 
-    Task<bool> ConfirmDangerAsync(string title, string message, string confirmText = "确认", string cancelText = "取消");
+    Task<bool> ConfirmDangerAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", string? warning = null);
 
     Task AlertAsync(string title, string message, string closeText = "知道了");
 
@@ -95,12 +95,13 @@ public sealed class UserDialogService : IUserDialogService
         string title,
         string message,
         string confirmText = "确认",
-        string cancelText = "取消")
+        string cancelText = "取消",
+        string? warning = null)
     {
         var owner = _ownerProvider();
         if (owner is null) return false;
 
-        var dialog = new ConfirmDialog(title, message, confirmText, cancelText, showCancel: true, danger: true);
+        var dialog = new ConfirmDialog(title, message, confirmText, cancelText, showCancel: true, danger: true, warning: warning);
         return await dialog.ShowDialog<bool>(owner);
     }
 

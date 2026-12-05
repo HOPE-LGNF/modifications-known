@@ -92,7 +92,8 @@ public sealed partial class InstalledModItemViewModel : ObservableObject
         Func<InstalledMod, Task> deleteWhole,
         Func<InstalledMod, Task> adopt,
         Func<InstalledMod, Task> linkNexus,
-        Func<InstalledModItemViewModel, Task> update)
+        Func<InstalledModItemViewModel, Task> update,
+        Action<string> openDirectory)
     {
         Mod = mod;
         _toggle = toggle;
@@ -108,6 +109,7 @@ public sealed partial class InstalledModItemViewModel : ObservableObject
         AdoptCommand = new AsyncRelayCommand(() => adopt(Mod));
         LinkNexusCommand = new AsyncRelayCommand(() => linkNexus(Mod));
         UpdateCommand = new AsyncRelayCommand(() => update(this));
+        OpenDirectoryCommand = new RelayCommand(() => openDirectory(PackagePath), () => Directory.Exists(PackagePath));
     }
 
     public InstalledMod Mod { get; }
@@ -141,6 +143,14 @@ public sealed partial class InstalledModItemViewModel : ObservableObject
     public bool IsDisabled => !Mod.IsEnabled;
 
     public string PackagePath => Mod.DirectoryPath;
+
+    public static string UninstallDescription =>
+        $"删除托管清单目录 {PackageManifest.DirectoryName} 及清单中未修改的文件，包括已禁用的 DLL 和独占的辅助文件。\n" +
+        "清单目录外，用户新增或修改的文件、其他模组共用的辅助文件会保留。空目录会被清理。";
+
+    public static string DeleteWholeDescription => "永久删除整个模组目录，包括其中未托管、用户新增或修改的文件。目录外的辅助文件会保留。";
+
+    public IRelayCommand OpenDirectoryCommand { get; }
 
     public IAsyncRelayCommand OpenNexusCommand => new AsyncRelayCommand(OpenNexusAsync);
 

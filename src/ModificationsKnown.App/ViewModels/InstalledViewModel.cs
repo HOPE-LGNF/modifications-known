@@ -40,8 +40,9 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
     private readonly IAppLogger _logger;
     private readonly List<InstalledModItemViewModel> _allItems = [];
     private readonly Dictionary<string, Bitmap?> _thumbnailCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (bool HasUpdate, string Label)> _updateCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, LatestFile> _latestFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CheckedUpdate> _updateCache = new(StringComparer.OrdinalIgnoreCase);
+    private int _checkRevision;
+    private bool _premiumUpdates;
     private int _refreshGeneration;
 
     [ObservableProperty]
@@ -201,6 +202,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         // selection.
         var installation = _shell.Game.Selected;
         var generation = ++_refreshGeneration;
+        var resetSummary = IsCheckingUpdates || !PathEquals(PluginsPath, installation?.PluginsDirectory);
+        _checkRevision++;
         IsBusy = true;
         try
         {
@@ -208,6 +211,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             {
                 if (generation != _refreshGeneration) return;
                 _allItems.Clear();
+                _updateCache.Clear();
+                RefreshUpdateSummary(resetMessage: true);
                 ApplyFilter();
                 Groups.Clear();
                 SelectedGroup = null;
@@ -229,6 +234,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             {
                 if (generation != _refreshGeneration) return;
                 _allItems.Clear();
+                _updateCache.Clear();
+                RefreshUpdateSummary(resetMessage: true);
                 ApplyFilter();
                 EmptyMessage = "没有找到 BepInEx/plugins。请先安装 BepInEx。";
                 Groups.Clear();
@@ -246,10 +253,15 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                 || !PathEquals(_shell.Game.Selected?.GameDirectory, installation.GameDirectory))
                 return;
 
+            var present = mods.Select(mod => mod.DirectoryPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var removed in _updateCache.Keys.Where(path => !present.Contains(path)).ToList())
+                _updateCache.Remove(removed);
+
             _allItems.Clear();
             foreach (var mod in mods)
                 _allItems.Add(CreateItem(mod));
 
+            RefreshUpdateSummary(resetSummary);
             ApplyFilter();
             LoadGroups(installation);
             CountLabel = mods.Count.ToString();
@@ -276,27 +288,26 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
     [RelayCommand]
     private Task OpenPluginsFolderAsync()
     {
-        if (_shell.Game.Selected is not { } installation
-            || !Directory.Exists(installation.PluginsDirectory))
+        OpenDirectory(_shell.Game.Selected?.PluginsDirectory, "插件目录");
+        return Task.CompletedTask;
+    }
+
+    private void OpenDirectory(string? path, string label)
+    {
+        if (!Directory.Exists(path))
         {
-            _shell.SetStatus("BepInEx/plugins 目录不存在。", StatusKind.Warning);
-            return Task.CompletedTask;
+            _shell.SetStatus($"{label}不存在或无法访问。", StatusKind.Warning);
+            return;
         }
 
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = installation.PluginsDirectory,
-                UseShellExecute = true
-            });
-            _shell.SetStatus("已打开插件目录。", StatusKind.Success);
-            return Task.CompletedTask;
+            using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            _shell.SetStatus($"已打开{label}。", StatusKind.Success);
         }
         catch (Exception exception)
         {
-            _shell.SetStatus($"打开目录失败：{exception.Message}", StatusKind.Error);
-            return Task.CompletedTask;
+            _shell.SetStatus($"打开{label}失败：{exception.Message}", StatusKind.Error);
         }
     }
 
@@ -339,6 +350,11 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             && PathEquals(candidate.Mod.DirectoryPath, mod.DirectoryPath));
         if (item is not null)
         {
+            if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != _settings.Current.NexusGameDomain)
+            {
+                ClearUpdate(item);
+                RefreshUpdateSummary();
+            }
             item.NexusDomain = _settings.Current.NexusGameDomain;
             item.NexusMatch = match;
         }
@@ -365,7 +381,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             "接管为托管模组",
             isLooseDll
                 ? $"会为这个裸 DLL 新建同名文件夹，并只把「{mod.Name}」及其同名 PDB/XML/JSON/配置一起移入。\n\n不会把 plugins 根目录的其他裸 DLL 合并进来；每个裸 DLL 需要单独接管。\n\n{mod.Plugins.FirstOrDefault()?.FilePath}"
-                : $"会把「{mod.Name}」当前目录中的所有文件写入托管清单。\n之后“卸载”会按清单删除未修改文件；用户新增/修改的文件仍会保留。\n\n{mod.DirectoryPath}",
+                : $"会把「{mod.Name}」当前目录中的所有文件写入托管清单。\n之后选择“解除托管”会按清单删除未修改的文件，保留用户新增或修改的文件。\n\n{mod.DirectoryPath}",
             "接管",
             "取消");
         if (!confirmed) return;
@@ -401,16 +417,16 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         if (IsBusy) return;
         if (!mod.CanDelete)
         {
-            _shell.SetStatus("这个包没有安装清单，不能按清单卸载；请使用“删除目录”。", StatusKind.Warning);
+            _shell.SetStatus("此模组没有有效的安装清单，无法解除托管。", StatusKind.Warning);
             return;
         }
 
         if (_settings.Current.ConfirmBeforeDelete)
         {
             var confirmed = await _dialogs.ConfirmAsync(
-                "卸载托管文件",
-                $"将移除「{mod.Name}」安装清单记录的文件（包括 .disabled 状态的文件）。\n用户后来新增或修改的文件会保留；要连同用户文件一起删除，请用“删除整个目录”。\n\n{mod.DirectoryPath}",
-                "卸载",
+                "解除托管",
+                $"要解除「{mod.Name}」的托管吗？\n{InstalledModItemViewModel.UninstallDescription}\n\n{mod.DirectoryPath}",
+                "解除托管",
                 "取消");
             if (!confirmed) return;
         }
@@ -420,9 +436,10 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         {
             var installation = _shell.Game.Selected
                 ?? throw new InvalidOperationException("尚未选择游戏安装。");
-            if (!EnsureGameNotRunning(installation, "卸载模组")) return;
+            if (!EnsureGameNotRunning(installation, "解除托管")) return;
 
             var result = await _operations.UninstallManagedAsync(installation, mod);
+            if (result.Success) InvalidateUpdate(mod.PackageId);
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             await RefreshCoreAsync();
         }
@@ -441,11 +458,11 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             return;
         }
 
-        var confirmed = await _dialogs.ConfirmAsync(
-            "删除整个模组目录",
-            $"这会删除整个目录，包括未托管文件和用户后来添加的文件：\n{mod.DirectoryPath}\n\n此操作不可恢复，确认继续吗？",
-            "删除整个目录",
-            "取消");
+        var confirmed = await _dialogs.ConfirmDangerAsync(
+            "删除模组",
+            $"「{mod.Name}」\n{InstalledModItemViewModel.DeleteWholeDescription}\n\n{mod.DirectoryPath}",
+            "删除模组",
+            warning: "此操作不可恢复，确认继续吗？");
         if (!confirmed) return;
 
         IsBusy = true;
@@ -456,6 +473,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (!EnsureGameNotRunning(installation, "删除模组目录")) return;
 
             var result = await _operations.DeleteWholePackageAsync(installation, mod);
+            if (result.Success) InvalidateUpdate(mod.PackageId);
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             await RefreshCoreAsync();
         }
@@ -478,7 +496,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                     ? null
                     : new NexusMatch(sidecar.NexusName, sidecar.GameScopedId, sidecar.ModUid));
 
-        var item = new InstalledModItemViewModel(mod, ToggleAsync, UninstallAsync, DeleteWholeAsync, AdoptAsync, LinkNexusAsync, UpdateAsync)
+        var item = new InstalledModItemViewModel(mod, ToggleAsync, UninstallAsync, DeleteWholeAsync, AdoptAsync,
+            LinkNexusAsync, UpdateAsync, path => OpenDirectory(path, "模组所在目录"))
         {
             IsDetailed = IsDetailedView,
             IsCompact = IsCompactView,
@@ -489,11 +508,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         if (match is not null && _thumbnailCache.TryGetValue(match.GameScopedId, out var cached))
             item.Thumbnail = cached;
 
-        if (_updateCache.TryGetValue(mod.PackageId, out var update))
-        {
-            item.HasUpdate = update.HasUpdate;
-            item.LatestVersionLabel = update.Label;
-        }
+        RestoreCheckedUpdate(item);
 
         return item;
     }
@@ -573,7 +588,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                         installation,
                         installed,
                         path,
-                        installed.Source ?? PackageSource.Local,
+                        (installed.Source ?? PackageSource.Local) with { Version = archived.Version, FileId = null },
                         choice.Backup);
                     last = new ModInstallResult(
                         update.Success,
@@ -587,6 +602,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                     last = await _operations.InstallArchiveAsync(installation, path);
                 }
 
+                foreach (var package in last.Packages.Where(package => package.Success))
+                    InvalidateUpdate(package.PackageName);
                 if (!last.AllSucceeded) failures.Add($"{Path.GetFileName(path)}：{last.Message}");
             }
 
@@ -963,8 +980,13 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                 item.Name,
                 item.Mod.UpdateVersion);
             if (generation != _refreshGeneration) return;
-            if (match is not null)
+            // A user may have linked this row while the automatic search was running.
+            if (!item.IsNexusMatched)
+            {
                 item.NexusMatch = match;
+                RestoreCheckedUpdate(item, matchResolved: true);
+                if (item.HasUpdate) RefreshUpdateSummary();
+            }
         }
     }
 }
