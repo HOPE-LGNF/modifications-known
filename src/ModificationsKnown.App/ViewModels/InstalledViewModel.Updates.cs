@@ -37,7 +37,7 @@ public partial class InstalledViewModel
             || ((item.IsNexusMatched || matchResolved) && !SameNexusTarget(item.NexusMatch, update.Match))
             || !VersionText.IsNewer(update.Latest.EffectiveVersion, mod.UpdateVersion))
         {
-            _updateCache.Remove(mod.DirectoryPath);
+            ClearUpdate(item);
             return;
         }
 
@@ -50,7 +50,7 @@ public partial class InstalledViewModel
 
     private void InvalidateUpdate(string packageId)
     {
-        _checkRevision++;
+        CancelUpdateCheck();
         foreach (var item in _allItems.Where(candidate =>
                      string.Equals(candidate.Mod.PackageId, packageId, StringComparison.OrdinalIgnoreCase)))
             ClearUpdate(item);
@@ -194,7 +194,7 @@ public partial class InstalledViewModel
         var match = item.NexusMatch;
         if (match is null) return false;
 
-        var domain = _settings.Current.NexusGameDomain;
+        var domain = item.NexusDomain;
         var useNxm = _openNexusWithNxm;
         var updateLinks = new InstalledUpdateLinks(_nexus, _logger, _shell.SetStatus, OpenInBrowser);
         LatestFile? latest = null;
@@ -203,7 +203,7 @@ public partial class InstalledViewModel
         {
             latest = item.HasUpdate && _updateCache.TryGetValue(item.Mod.DirectoryPath, out var update)
                 ? update.Latest
-                : await _updateResolver.ResolveLatestAsync(match);
+                : await _updateResolver.ResolveLatestAsync(match, gameDomain: domain);
             if (!_allItems.Contains(item) || !SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) return false;
             if (latest is null)
             {
@@ -245,7 +245,7 @@ public partial class InstalledViewModel
             var destination = Path.Combine(AppPaths.DownloadsDirectory, fileName);
 
             _shell.ReportProgress($"正在下载「{item.Name}」{VersionText.Label(effectiveVersion)}…");
-            _logger.Info($"[Update] downloading {link.Url} -> {destination}");
+            _logger.Info($"[Update] downloading from {new Uri(link.Url).Host} -> {destination}");
             var download = await _downloader.DownloadAsync(link.Url, destination);
             _logger.Info($"[Update] download success={download.Success} message={download.Message}");
             if (!download.Success)
@@ -303,91 +303,88 @@ public partial class InstalledViewModel
         _updateCache.Remove(item.Mod.DirectoryPath);
     }
 
+    private void CancelUpdateCheck()
+    {
+        _checkRevision++;
+        if (IsCheckingUpdates) CheckUpdatesCommand.Cancel();
+    }
+
     [RelayCommand]
-    private async Task CheckUpdatesAsync()
+    private async Task CheckUpdatesAsync(CancellationToken token)
     {
         if (IsBusy || IsCheckingUpdates) return;
-
         IsCheckingUpdates = true;
+        var previousSummary = UpdateSummary;
         UpdateSummary = "正在检查更新…";
         var revision = _checkRevision;
-        var checkedCount = 0;
-        var confirmedUpdates = 0;
-        var failed = 0;
-
         try
         {
             var installation = _shell.Game.Selected;
-            foreach (var item in _allItems.ToList())
+            var rows = new List<(InstalledModItemViewModel Item, NexusMatch Match, NexusUpdateTarget Target)>();
+            foreach (var item in _allItems)
             {
-                if (revision != _checkRevision) return;
-                if (item.NexusMatch is not { } match || string.IsNullOrWhiteSpace(match.GameScopedId))
-                    continue;
-
-                // Loose plugins-root DLLs are separate scanner rows but cannot
-                // be safely replaced as a package; don't advertise an update
-                // that PackageUpdateService will always refuse.
-                if (installation is not null
-                    && string.Equals(
-                        Path.GetFullPath(item.Mod.DirectoryPath).TrimEnd(Path.DirectorySeparatorChar),
-                        Path.GetFullPath(installation.PluginsDirectory).TrimEnd(Path.DirectorySeparatorChar),
-                        StringComparison.OrdinalIgnoreCase))
+                if (installation is not null && ModUpdateResolver.IsPluginsRoot(installation, item.Mod))
                 {
                     ClearUpdate(item);
                     continue;
                 }
+                if (item.NexusMatch is { } match && !string.IsNullOrWhiteSpace(match.GameScopedId))
+                    rows.Add((item, match, new(item.NexusDomain, match.GameScopedId, match.ModUid)));
+            }
 
-                var domain = item.NexusDomain;
+            var result = await _updateBatch.CheckAsync(rows.Select(row => row.Target).ToList(), token);
+            var retryAt = result.RetryAt;
+            var key = _settings.Current.NexusApiKey;
+            var now = _checkClock.GetUtcNow();
+            var last = _lastAccount;
+            var premium = last is { } known && known.Key == key && known.Premium;
+            if (retryAt is null && (last is null || last.Value.Key != key || now < last.Value.CheckedAt
+                                    || now - last.Value.CheckedAt >= InstalledUpdateBatch.FreshFor))
+            {
                 try
                 {
-                    var latest = await _updateResolver.ResolveLatestAsync(match);
-                    if (revision != _checkRevision) return;
-                    if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) continue;
-                    checkedCount++;
-                    if (latest is not null
-                        && VersionText.IsNewer(latest.EffectiveVersion, item.Mod.UpdateVersion))
-                    {
-                        item.HasUpdate = true;
-                        item.LatestVersionLabel = VersionText.Label(latest.EffectiveVersion);
-                        _updateCache[item.Mod.DirectoryPath] = new CheckedUpdate(
-                            item.Mod.Manifest?.LocalId, item.Mod.UpdateVersion, domain, match, latest);
-                        confirmedUpdates++;
-                    }
-                    else
-                    {
-                        ClearUpdate(item);
-                    }
+                    premium = (await _nexus.GetAccountStatusAsync(token)).IsPremium;
+                    token.ThrowIfCancellationRequested();
+                    _lastAccount = (key, now, premium);
                 }
-                catch
-                {
-                    if (revision != _checkRevision) return;
-                    if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) continue;
-                    checkedCount++;
-                    failed++;
-                }
+                catch (NexusApiException ex) when (ex.StatusCode == 429) { retryAt = _updateBatch.RecordRateLimit(ex); }
+                catch (Exception) when (!token.IsCancellationRequested) { _lastAccount = null; premium = false; }
             }
 
-            var premium = false;
-            try
-            {
-                var account = await _nexus.GetAccountStatusAsync();
-                premium = account.IsPremium;
-            }
-            catch
-            {
-                // Unknown tier: keep one-click hidden.
-            }
-
+            token.ThrowIfCancellationRequested();
             if (revision != _checkRevision) return;
+            var checkedCount = 0;
+            var confirmedUpdates = 0;
+            var failed = 0;
+            foreach (var (item, match, target) in rows)
+            {
+                if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != target.Domain) continue;
+                checkedCount++;
+                if (!result.Completed.TryGetValue(target, out var latest)) { failed++; continue; }
+                if (latest is null || !VersionText.IsNewer(latest.EffectiveVersion, item.Mod.UpdateVersion))
+                {
+                    ClearUpdate(item);
+                    continue;
+                }
+                item.HasUpdate = true;
+                item.LatestVersionLabel = VersionText.Label(latest.EffectiveVersion);
+                _updateCache[item.Mod.DirectoryPath] = new CheckedUpdate(
+                    item.Mod.Manifest?.LocalId, item.Mod.UpdateVersion, target.Domain, match, latest);
+                confirmedUpdates++;
+            }
+
             _premiumUpdates = premium;
             RefreshUpdateSummary();
-            var checkStatus = UpdateStatus.ForCheck(checkedCount, confirmedUpdates, failed);
-            UpdateSummary = checkStatus.Message;
-            _shell.SetStatus(checkStatus.Message, checkStatus.Kind);
+            var status = retryAt is { } until
+                ? ($"Nexus 请求受限，已确认 {confirmedUpdates} 个可更新，{failed} 个未完成。可于 {until.ToLocalTime():HH:mm:ss} 后重试。", StatusKind.Warning)
+                : UpdateStatus.ForCheck(checkedCount, confirmedUpdates, failed);
+            UpdateSummary = status.Item1;
+            _shell.SetStatus(status.Item1, status.Item2);
         }
-        finally
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            IsCheckingUpdates = false;
+            if (revision == _checkRevision) UpdateSummary = previousSummary;
         }
+        finally { IsCheckingUpdates = false; }
     }
 }

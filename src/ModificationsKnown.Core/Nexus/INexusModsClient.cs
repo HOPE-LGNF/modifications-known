@@ -2,11 +2,21 @@ namespace ModificationsKnown.Core.Nexus;
 
 public sealed class NexusApiException : Exception
 {
-    public NexusApiException(string message, int? statusCode = null, string? responseBody = null, Exception? inner = null)
+    public NexusApiException(string message, int? statusCode = null, string? responseBody = null, Exception? inner = null,
+        TimeSpan? retryAfter = null)
         : base(message, inner)
     {
         StatusCode = statusCode;
         ResponseBody = responseBody;
+        RetryAfter = retryAfter;
+    }
+
+    public TimeSpan? RetryAfter { get; }
+
+    public DateTimeOffset GetRetryAt(DateTimeOffset now)
+    {
+        var delay = RetryAfter is { } retry && retry > TimeSpan.Zero ? retry : TimeSpan.FromMinutes(1);
+        return delay < DateTimeOffset.MaxValue - now ? now + delay : DateTimeOffset.MaxValue;
     }
 
     public int? StatusCode { get; }
@@ -28,6 +38,11 @@ public interface INexusModsClient
         string gameDomain,
         NexusSearchQuery query,
         CancellationToken cancellationToken = default);
+
+    /// <summary>v1 activity for 1d, 1w or 1m. Null means the feed is unavailable.</summary>
+    Task<IReadOnlySet<string>?> GetRecentlyUpdatedIdsAsync(
+        string gameDomain, string period, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlySet<string>?>(null);
 
     /// <summary>Details for a game-scoped mod id.</summary>
     Task<NexusModDetails> GetModAsync(

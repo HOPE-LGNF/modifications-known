@@ -68,6 +68,7 @@ public sealed class InstalledUpdateStateTests
     {
         using var fixture = new Fixture();
         await fixture.InstallOriginalsAndCheckAsync();
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
         fixture.Network.PausePath = pauseAccount ? "/v1/users/validate.json" : "/v3/mods/A/files";
         var check = fixture.Page.CheckUpdatesCommand.ExecuteAsync(null);
         await fixture.Network.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -96,6 +97,7 @@ public sealed class InstalledUpdateStateTests
     {
         using var fixture = new Fixture();
         await fixture.InstallOriginalsAndCheckAsync();
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
         fixture.Network.FailPath = "/v3/mods/A/files";
         fixture.Network.Version = "5.5.5";
         await fixture.Page.CheckUpdatesCommand.ExecuteAsync(null);
@@ -107,6 +109,42 @@ public sealed class InstalledUpdateStateTests
         Assert.Equal(message, fixture.Page.UpdateSummary);
     }
 
+    [AvaloniaFact]
+    public async Task Repeated_check_with_fresh_successes_sends_no_network_request()
+    {
+        using var fixture = new Fixture();
+        await fixture.InstallOriginalsAndCheckAsync();
+        fixture.Network.Paths.Clear();
+        await fixture.Page.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.Empty(fixture.Network.Paths);
+        Assert.True(fixture.A.HasUpdate);
+        Assert.True(fixture.Page.CanOneClickUpdate);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("/v3/mods/A/files")]
+    [InlineData("/v1/users/validate.json")]
+    public async Task Rate_limited_check_keeps_badges_and_suppresses_follow_up_requests(string throttledPath)
+    {
+        using var fixture = new Fixture();
+        await fixture.InstallOriginalsAndCheckAsync();
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
+        fixture.Network.ThrottledPath = throttledPath;
+        fixture.Network.Paths.Clear();
+        await fixture.Page.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.True(fixture.A.HasUpdate);
+        Assert.True(fixture.Page.CanOneClickUpdate);
+        Assert.Contains("请求受限", fixture.Page.UpdateSummary);
+        if (throttledPath != "/v1/users/validate.json")
+            Assert.DoesNotContain("/v1/users/validate.json", fixture.Network.Paths);
+        fixture.Network.Paths.Clear();
+        fixture.Clock.Advance(TimeSpan.FromSeconds(59));
+        await fixture.Page.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.Empty(fixture.Network.Paths);
+        Assert.True(fixture.A.HasUpdate);
+        Assert.Contains("请求受限", fixture.Page.UpdateSummary);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "mk-update-state-" + Guid.NewGuid().ToString("N"));
@@ -116,6 +154,7 @@ public sealed class InstalledUpdateStateTests
         private readonly JsonInstalledSourceStore _sources;
         public GameInstallation Game { get; }
         public PackageUpdateService Updates { get; }
+        public InstalledUpdateBatchTests.Clock Clock { get; } = new();
         public NexusHandler Network { get; } = new();
         public InstalledViewModel Page { get; }
         public string NewArchive { get; }
@@ -132,13 +171,13 @@ public sealed class InstalledUpdateStateTests
             var logger = new FakeAppLogger();
             _monitor = new GameProcessMonitor(shell.Game);
             _sources = new JsonInstalledSourceStore(path: Path.Combine(_root, "sources.json"));
-            _nexus = new NexusModsClient(() => "test-key", logger, new HttpClient(Network));
+            _nexus = new NexusModsClient(() => "test-key", logger, new HttpClient(Network), Clock);
             var operations = new ModOperationService(new BepInExModManager(), _installer);
             Updates = new PackageUpdateService(operations);
             Page = new InstalledViewModel(shell, operations, new ConfirmDialogs(), settings,
                 new NexusMatchService(_nexus, settings, logger), _sources, new FakeFilePickerService(),
                 new NexusManualMatchStore(), new ModGroupStore(Path.Combine(_root, "groups.json")),
-                _nexus, null!, _monitor, null!, Updates, new ModUpdateResolver(_nexus, operations), null!, logger);
+                _nexus, null!, _monitor, null!, Updates, new ModUpdateResolver(_nexus, operations), null!, logger, Clock);
             NewArchive = Path.Combine(_root, "new.zip");
             using var archive = ZipFile.Open(NewArchive, ZipArchiveMode.Create);
             archive.CreateEntryFromFile(typeof(UpdatedPlugin).Assembly.Location, "BepInEx/plugins/A/A.dll");
@@ -199,6 +238,8 @@ public sealed class InstalledUpdateStateTests
     {
         public string? PausePath { get; set; }
         public string? FailPath { get; set; }
+        public string? ThrottledPath { get; set; }
+        public System.Collections.Concurrent.ConcurrentQueue<string> Paths { get; } = new();
         public string Version { get; set; } = "5.5.6";
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -206,6 +247,8 @@ public sealed class InstalledUpdateStateTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
+            Paths.Enqueue(path);
+            if (path == ThrottledPath) return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
             if (path == PausePath)
             {
                 Entered.TrySetResult();

@@ -8,6 +8,8 @@ namespace ModificationsKnown.App.Services;
 
 public sealed record NexusMatch(string Name, string GameScopedId, string ModUid)
 {
+    public string? GameDomain { get; init; }
+
     public string PageUrl(string gameDomain) =>
         $"https://www.nexusmods.com/{gameDomain}/mods/{GameScopedId}";
 }
@@ -42,7 +44,8 @@ public sealed class NexusMatchService
         string? version,
         CancellationToken cancellationToken = default)
     {
-        var key = $"{packageId}|{name}|{version}";
+        var domain = _settings.Current.NexusGameDomain.Trim().ToLowerInvariant();
+        var key = $"{domain}|{packageId}|{name}|{version}";
         var cache = await LoadCacheAsync();
         if (cache.TryGetValue(key, out var cached) && DateTimeOffset.UtcNow - cached.CheckedAt < CacheLifetime)
             return cached.Match;
@@ -59,7 +62,7 @@ public sealed class NexusMatchService
             try
             {
                 var result = await _client.SearchModsAsync(
-                    _settings.Current.NexusGameDomain,
+                    domain,
                     new NexusSearchQuery(name, PageSize: 10),
                     cancellationToken);
 
@@ -68,7 +71,7 @@ public sealed class NexusMatchService
 
                 if (exact is not null)
                 {
-                    match = new NexusMatch(exact.Name, exact.GameScopedId, exact.Id);
+                    match = new NexusMatch(exact.Name, exact.GameScopedId, exact.Id) { GameDomain = domain };
                     _logger.Debug($"Nexus match: {name} -> {exact.Name} (#{exact.GameScopedId})");
                 }
                 else
@@ -76,7 +79,8 @@ public sealed class NexusMatchService
                     _logger.Debug($"Nexus match: {name} -> local only");
                 }
             }
-            catch (Exception exception)
+            catch (NexusApiException ex) when (ex.StatusCode == 429) { throw; }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.Debug($"Nexus match failed for {name}: {exception.Message}");
             }

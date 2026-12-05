@@ -29,8 +29,14 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
     private readonly Func<string?> _apiKeyProvider;
     private readonly IAppLogger? _logger;
 
-    public NexusModsClient(Func<string?> apiKeyProvider, IAppLogger? logger = null, HttpClient? httpClient = null)
+    private readonly TimeProvider _clock;
+    private readonly object _cooldownLock = new();
+    private DateTimeOffset _retryAt;
+
+    public NexusModsClient(Func<string?> apiKeyProvider, IAppLogger? logger = null, HttpClient? httpClient = null,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _apiKeyProvider = apiKeyProvider;
         _logger = logger;
         _httpClient = httpClient ?? new HttpClient();
@@ -52,7 +58,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         {
             return await SearchModsGraphQlAsync(gameDomain, query, cancellationToken);
         }
-        catch (NexusApiException)
+        catch (NexusApiException ex) when (ex.StatusCode != 429)
         {
             // v3 is the documented API; keep it as a fallback if the GraphQL
             // search shape changes. Text filtering is then page-local.
@@ -127,11 +133,11 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         if (!string.IsNullOrWhiteSpace(apiKey))
             request.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendRequestAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         _logger?.Debug($"Nexus GraphQL search: HTTP {(int)response.StatusCode}");
         if (!response.IsSuccessStatusCode)
-            throw CreateException(response.StatusCode, body, !string.IsNullOrWhiteSpace(apiKey));
+            throw CreateException(response, body, !string.IsNullOrWhiteSpace(apiKey));
 
         var envelope = JsonSerializer.Deserialize<GraphQlEnvelope<GraphQlModsData>>(body, JsonOptions);
         if (envelope?.Errors is { Count: > 0 })
@@ -216,6 +222,32 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             string.IsNullOrWhiteSpace(query.Text) ? meta?.TotalCount ?? mods.Count : mods.Count);
     }
 
+    public async Task<IReadOnlySet<string>?> GetRecentlyUpdatedIdsAsync(
+        string gameDomain, string period, CancellationToken cancellationToken = default)
+    {
+        var key = _apiKeyProvider();
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        var url = $"{LegacyBaseAddress}games/{Uri.EscapeDataString(gameDomain)}/mods/updated.json?period={Uri.EscapeDataString(period)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("apikey", key.Trim());
+        using var response = await SendRequestAsync(request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return null;
+
+        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var mods = JsonSerializer.Deserialize<List<RecentMod?>>(body, JsonOptions);
+            if (mods is null || mods.Any(mod => mod is null || mod.ModId <= 0)) return null;
+            return mods.Select(mod => mod!.ModId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToHashSet();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record RecentMod([property: JsonPropertyName("mod_id")] long ModId);
+
     public async Task<NexusModDetails> GetModAsync(
         string gameDomain,
         string gameScopedId,
@@ -265,8 +297,8 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             null,
             cancellationToken);
 
-        return envelope.Data?.ModFiles?
-            .Select(file => new NexusModFile(
+        var files = envelope.Data?.ModFiles ?? throw new NexusApiException("Nexus 返回的模组文件列表缺失。");
+        return files.Select(file => new NexusModFile(
                 file.Id,
                 file.Name,
                 file.IsActive,
@@ -274,7 +306,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
                 file.VersionsCount,
                 file.AllowModManagerDownload,
                 file.PrimaryModManagerDownload))
-            .ToList() ?? [];
+            .ToList();
     }
 
     public async Task<IReadOnlyList<NexusFileVersion>> GetFileVersionsAsync(
@@ -288,8 +320,8 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             null,
             cancellationToken);
 
-        return envelope.Data?.Versions?
-            .Select(version => new NexusFileVersion(
+        var versions = envelope.Data?.Versions ?? throw new NexusApiException("Nexus 返回的文件版本列表缺失。");
+        return versions.Select(version => new NexusFileVersion(
                 version.Id,
                 version.GameScopedId,
                 version.Name,
@@ -297,7 +329,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
                 version.Category,
                 version.UploadedAt,
                 version.IsPrimary))
-            .ToList() ?? [];
+            .ToList();
     }
 
     public async Task<long?> GetLegacyFileIdAsync(
@@ -315,7 +347,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendRequestAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             _logger?.Debug($"Legacy file list failed: HTTP {(int)response.StatusCode}");
@@ -448,12 +480,12 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
 
         request.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendRequestAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         _logger?.Debug($"Nexus account validate: HTTP {(int)response.StatusCode}");
 
         if (!response.IsSuccessStatusCode)
-            throw CreateException(response.StatusCode, body, !string.IsNullOrWhiteSpace(apiKey));
+            throw CreateException(response, body, !string.IsNullOrWhiteSpace(apiKey));
 
         try
         {
@@ -506,14 +538,14 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         request.Headers.TryAddWithoutValidation("Application-Name", "ModificationsKnown");
         request.Headers.TryAddWithoutValidation("Application-Version", "0.1.2");
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendRequestAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         _logger?.Debug($"NXM download link: HTTP {(int)response.StatusCode}");
 
         if (!response.IsSuccessStatusCode)
         {
             _logger?.Warn($"NXM download link failed: HTTP {(int)response.StatusCode}");
-            throw CreateException(response.StatusCode, body, !string.IsNullOrWhiteSpace(apiKey));
+            throw CreateException(response, body, !string.IsNullOrWhiteSpace(apiKey));
         }
 
         try
@@ -550,14 +582,14 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");
         }
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendRequestAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         _logger?.Debug($"Nexus API {(int)response.StatusCode} {method} {relativePath}");
 
         if (!response.IsSuccessStatusCode)
         {
             _logger?.Warn($"Nexus API failed: {(int)response.StatusCode} {method} {relativePath}");
-            throw CreateException(response.StatusCode, body, !string.IsNullOrWhiteSpace(apiKey));
+            throw CreateException(response, body, !string.IsNullOrWhiteSpace(apiKey));
         }
 
         try
@@ -571,8 +603,32 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         }
     }
 
-    private static NexusApiException CreateException(HttpStatusCode status, string body, bool sentApiKey = true)
+    private async Task<HttpResponseMessage> SendRequestAsync(HttpRequestMessage request, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        Task<HttpResponseMessage> sending;
+        lock (_cooldownLock)
+        {
+            var remaining = _retryAt - _clock.GetUtcNow();
+            if (remaining > TimeSpan.Zero)
+                throw new NexusApiException("Nexus API 请求过于频繁，请稍后再试。", 429, retryAfter: remaining);
+            sending = _httpClient.SendAsync(request, token);
+        }
+        var response = await sending.ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.TooManyRequests) return response;
+        using (response)
+        {
+            var error = CreateException(response, string.Empty);
+            var until = error.GetRetryAt(_clock.GetUtcNow());
+            lock (_cooldownLock)
+                if (until > _retryAt) _retryAt = until;
+            throw error;
+        }
+    }
+
+    private NexusApiException CreateException(HttpResponseMessage response, string body, bool sentApiKey = true)
+    {
+        var status = response.StatusCode;
         var message = status switch
         {
             HttpStatusCode.BadRequest => "NXM 下载授权无效。请回到 Nexus 文件页重新点击“Mod manager download”。",
@@ -585,7 +641,9 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             _ => $"Nexus 请求失败（HTTP {(int)status}）。"
         };
 
-        return new NexusApiException(message, (int)status, body);
+        var retry = response.Headers.RetryAfter;
+        return new NexusApiException(message, (int)status, body,
+            retryAfter: retry?.Delta ?? retry?.Date - _clock.GetUtcNow());
     }
 
     private static NexusModSummary MapSummary(ModSummaryDto mod) => new(
@@ -634,13 +692,13 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
     private sealed class ModFilesData
     {
         [JsonPropertyName("mod_files")]
-        public List<ModFileDto> ModFiles { get; init; } = [];
+        public List<ModFileDto>? ModFiles { get; init; }
     }
 
     private sealed class FileVersionsData
     {
         [JsonPropertyName("versions")]
-        public List<FileVersionDto> Versions { get; init; } = [];
+        public List<FileVersionDto>? Versions { get; init; }
     }
 
     private sealed class DownloadLinksData

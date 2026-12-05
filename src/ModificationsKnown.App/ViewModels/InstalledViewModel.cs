@@ -36,10 +36,13 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
     private readonly IFileDownloader _downloader;
     private readonly PackageUpdateService _updates;
     private readonly ModUpdateResolver _updateResolver;
+    private readonly InstalledUpdateBatch _updateBatch;
+    private readonly TimeProvider _checkClock;
+    private (string Key, DateTimeOffset CheckedAt, bool Premium)? _lastAccount;
     private readonly NxmProtocolRegistrar _nxmRegistrar;
     private readonly IAppLogger _logger;
     private readonly List<InstalledModItemViewModel> _allItems = [];
-    private readonly Dictionary<string, Bitmap?> _thumbnailCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Domain, string ModId), Bitmap?> _thumbnailCache = [];
     private readonly Dictionary<string, CheckedUpdate> _updateCache = new(StringComparer.OrdinalIgnoreCase);
     private int _checkRevision;
     private bool _premiumUpdates;
@@ -162,7 +165,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         PackageUpdateService updates,
         ModUpdateResolver updateResolver,
         NxmProtocolRegistrar nxmRegistrar,
-        IAppLogger logger)
+        IAppLogger logger,
+        TimeProvider? clock = null)
     {
         _shell = shell;
         _operations = operations;
@@ -181,6 +185,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         _downloader = downloader;
         _updates = updates;
         _updateResolver = updateResolver;
+        _checkClock = clock ?? TimeProvider.System;
+        _updateBatch = new InstalledUpdateBatch(nexus, updateResolver, _checkClock);
         _nxmRegistrar = nxmRegistrar;
         _logger = logger;
         _shell.Game.Changed += (_, _) => _ = RefreshAsync();
@@ -203,7 +209,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         var installation = _shell.Game.Selected;
         var generation = ++_refreshGeneration;
         var resetSummary = IsCheckingUpdates || !PathEquals(PluginsPath, installation?.PluginsDirectory);
-        _checkRevision++;
+        CancelUpdateCheck();
         IsBusy = true;
         try
         {
@@ -341,8 +347,10 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         var installation = _shell.Game.Selected;
         if (installation is null) return;
 
-        var match = await _dialogs.PickNexusMatchAsync(_settings.Current.NexusGameDomain, mod.Name);
-        if (match is null) return;
+        var domain = _settings.Current.NexusGameDomain;
+        var match = await _dialogs.PickNexusMatchAsync(domain, mod.Name);
+        if (match is null || !ReferenceEquals(installation, _shell.Game.Selected)) return;
+        match = match with { GameDomain = domain };
 
         _manualMatches.Set(installation.GameDirectory, mod.PackageId, match);
         var item = _allItems.FirstOrDefault(candidate =>
@@ -350,12 +358,12 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             && PathEquals(candidate.Mod.DirectoryPath, mod.DirectoryPath));
         if (item is not null)
         {
-            if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != _settings.Current.NexusGameDomain)
+            if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain)
             {
                 ClearUpdate(item);
                 RefreshUpdateSummary();
             }
-            item.NexusDomain = _settings.Current.NexusGameDomain;
+            item.NexusDomain = domain;
             item.NexusMatch = match;
         }
 
@@ -501,11 +509,13 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         {
             IsDetailed = IsDetailedView,
             IsCompact = IsCompactView,
-            NexusDomain = _settings.Current.NexusGameDomain,
+            NexusDomain = manual is not null ? manual.GameDomain ?? _settings.Current.NexusGameDomain
+                : (source is { Provider: "nexus", GameScopedId: not null } ? source.GameDomain : sidecar?.GameDomain)
+                  ?? _settings.Current.NexusGameDomain,
             NexusMatch = match
         };
 
-        if (match is not null && _thumbnailCache.TryGetValue(match.GameScopedId, out var cached))
+        if (match is not null && _thumbnailCache.TryGetValue((item.NexusDomain, match.GameScopedId), out var cached))
             item.Thumbnail = cached;
 
         RestoreCheckedUpdate(item);
@@ -935,7 +945,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
     private async Task MatchAndLoadThumbnailsAsync(int generation)
     {
-        await MatchNexusAsync(generation);
+        try { await MatchNexusAsync(generation); }
+        catch (NexusApiException ex) when (ex.StatusCode == 429) { return; }
         if (generation != _refreshGeneration) return;
 
         foreach (var item in _allItems.ToList())
@@ -943,7 +954,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (generation != _refreshGeneration) return;
             if (item.NexusMatch is null || item.Thumbnail is not null) continue;
 
-            var key = item.NexusMatch.GameScopedId;
+            var key = (item.NexusDomain, item.NexusMatch.GameScopedId);
             if (_thumbnailCache.TryGetValue(key, out var cached))
             {
                 if (cached is not null) item.Thumbnail = cached;
@@ -952,13 +963,14 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
             try
             {
-                var details = await _nexus.GetModAsync(item.NexusDomain, key);
+                var details = await _nexus.GetModAsync(item.NexusDomain, item.NexusMatch.GameScopedId);
                 var url = details.Summary.ThumbnailUrl ?? details.GalleryUrls.FirstOrDefault();
                 var bitmap = await _thumbnails.LoadAsync(url);
                 _thumbnailCache[key] = bitmap;
                 if (bitmap is not null && generation == _refreshGeneration)
                     item.Thumbnail = bitmap;
             }
+            catch (NexusApiException ex) when (ex.StatusCode == 429) { return; }
             catch
             {
                 // Cache the failure for this window session so toggling a mod
@@ -983,6 +995,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             // A user may have linked this row while the automatic search was running.
             if (!item.IsNexusMatched)
             {
+                if (match?.GameDomain is { } domain) item.NexusDomain = domain;
                 item.NexusMatch = match;
                 RestoreCheckedUpdate(item, matchResolved: true);
                 if (item.HasUpdate) RefreshUpdateSummary();

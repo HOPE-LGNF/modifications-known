@@ -26,15 +26,35 @@ public sealed class ModUpdateResolver
 
     public async Task<LatestFile?> ResolveLatestAsync(
         NexusMatch match,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? gameDomain = null)
     {
-        var files = await _nexus.GetFilesAsync(match.ModUid, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var uid = match.ModUid;
+        if (string.IsNullOrWhiteSpace(uid) && !string.IsNullOrWhiteSpace(gameDomain))
+        {
+            var details = await _nexus.GetModAsync(gameDomain, match.GameScopedId, cancellationToken).ConfigureAwait(false);
+            uid = details.Summary.Id;
+            if (string.IsNullOrWhiteSpace(uid)) throw new NexusApiException("Nexus 返回的模组缺少远端 ID。");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var files = await _nexus.GetFilesAsync(uid, cancellationToken).ConfigureAwait(false);
         if (files.Count == 0) return null;
 
+        var fallbackFile = files.OrderByDescending(file => file.IsActive)
+            .ThenByDescending(file => file.LastUploadedAt).First();
+        LatestFile? fallback = null;
         LatestFile? best = null;
         foreach (var file in files)
         {
-            var versions = await _nexus.GetFileVersionsAsync(file.Id, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var versions = await _nexus.GetFileVersionsAsync(file.Id, cancellationToken).ConfigureAwait(false);
+            if (file == fallbackFile && versions.Count > 0)
+            {
+                var primary = versions.FirstOrDefault(version => version.IsPrimary)
+                              ?? versions.OrderByDescending(version => version.UploadedAt).First();
+                fallback = new LatestFile(file, primary);
+            }
             foreach (var version in versions)
             {
                 if (string.IsNullOrWhiteSpace(version.Version)) continue;
@@ -50,18 +70,7 @@ public sealed class ModUpdateResolver
             }
         }
 
-        if (best is not null) return best;
-
-        var fallbackFile = files
-            .OrderByDescending(candidate => candidate.IsActive)
-            .ThenByDescending(candidate => candidate.LastUploadedAt)
-            .FirstOrDefault();
-        if (fallbackFile is null) return null;
-
-        var fallbackVersions = await _nexus.GetFileVersionsAsync(fallbackFile.Id, cancellationToken);
-        var fallback = fallbackVersions.FirstOrDefault(candidate => candidate.IsPrimary)
-                       ?? fallbackVersions.OrderByDescending(candidate => candidate.UploadedAt).FirstOrDefault();
-        return fallback is null ? null : new LatestFile(fallbackFile, fallback);
+        return best ?? fallback;
     }
 
     public async Task<InstalledMod?> FindTargetAsync(
