@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
+using ModificationsKnown.App.Presentation;
 using ModificationsKnown.App.Services;
 using ModificationsKnown.App.Theming;
 using ModificationsKnown.App.ViewModels;
@@ -46,14 +47,17 @@ public class App : Application
             return;
         }
 
-        var logger = new FileAppLogger();
+        var settings = new JsonAppSettingsService();
+        settings.LoadAsync().GetAwaiter().GetResult();
+        var privacy = PrivacyDisplay.Current;
+        privacy.HideUserName = settings.Current.HideUserName;
+        privacy.AnonymizeConsole = settings.Current.AnonymizeConsole;
+        var logger = new FileAppLogger(() => privacy.AnonymizeConsole, () => settings.Current.NexusApiKey);
         logger.Info("Starting Modifications Known");
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             logger.Error("Unhandled exception", args.ExceptionObject as Exception);
 
-        var settings = new JsonAppSettingsService();
-        settings.LoadAsync().GetAwaiter().GetResult();
         ThemeService.LoadCustomThemes(logger);
         ThemeService.Apply(settings.Current.ThemePreset);
         logger.Info("Settings loaded; creating shell");

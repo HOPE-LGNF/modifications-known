@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using ModificationsKnown.App.Presentation;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 
@@ -21,9 +23,9 @@ public partial class ConfirmDialog : DialogWindow
         string? warning = null)
         : this()
     {
-        Title = title;
-        TitleText.Text = title;
-        MessageText.Text = message;
+        PrivateTextExtension.Set(this, TitleProperty, title);
+        PrivateTextExtension.Set(TitleText, TextBlock.TextProperty, title);
+        PrivateTextExtension.Set(MessageText, TextBlock.TextProperty, message);
         ConfirmButton.Content = confirmText;
         CancelButton.Content = cancelText;
         CancelButton.IsVisible = showCancel;
@@ -32,7 +34,7 @@ public partial class ConfirmDialog : DialogWindow
             TitleText.Classes.Add("danger-title");
             ConfirmButton.Classes.Remove("Primary");
             ConfirmButton.Classes.Add("Danger");
-            WarningText.Text = warning;
+            PrivateTextExtension.Set(WarningText, TextBlock.TextProperty, warning);
             WarningText.IsVisible = !string.IsNullOrEmpty(warning);
         }
 

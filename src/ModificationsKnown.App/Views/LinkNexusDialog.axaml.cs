@@ -1,3 +1,4 @@
+using ModificationsKnown.App.Presentation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -58,7 +59,7 @@ public partial class LinkNexusDialog : DialogWindow
         catch (Exception exception)
         {
             Results.ItemsSource = null;
-            StatusText.Text = $"搜索失败：{exception.Message}";
+            PrivateTextExtension.Set(StatusText, TextBlock.TextProperty, $"搜索失败：{exception.Message}");
         }
     }
 

@@ -1,3 +1,4 @@
+using ModificationsKnown.App.Presentation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -22,8 +23,8 @@ public partial class UninstallBepInExDialog : DialogWindow
     {
         _installation = installation;
         InitializeComponent();
-        InstanceLabel.Text = installation.DisplayLabel;
-        InstancePath.Text = installation.GameDirectory;
+        PrivateTextExtension.Set(InstanceLabel, TextBlock.TextProperty, installation.DisplayLabel);
+        PrivateTextExtension.Set(InstancePath, TextBlock.TextProperty, installation.GameDirectory);
     }
 
     private void OnAcknowledgeChanged(object? sender, RoutedEventArgs e) =>
@@ -33,9 +34,9 @@ public partial class UninstallBepInExDialog : DialogWindow
 
     private void OnContinueClick(object? sender, RoutedEventArgs e)
     {
-        SummaryText.Text =
+        PrivateTextExtension.Set(SummaryText, TextBlock.TextProperty,
             $"实例：{_installation.DisplayLabel}\n目录：{_installation.GameDirectory}\n\n" +
-            "将永久删除 BepInEx/、winhttp.dll、doorstop_config.ini、.doorstop_version，以及此实例下的所有模组、插件和配置。";
+            "将永久删除 BepInEx/、winhttp.dll、doorstop_config.ini、.doorstop_version，以及此实例下的所有模组、插件和配置。");
         StepOnePanel.IsVisible = false;
         StepTwoPanel.IsVisible = true;
         StartCountdown();

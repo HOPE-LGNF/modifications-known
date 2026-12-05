@@ -1,5 +1,6 @@
 <views:DialogWindow xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:privacy="using:ModificationsKnown.App.Presentation"
                     xmlns:views="using:ModificationsKnown.App.Views"
                     x:Class="ModificationsKnown.App.Views.DeleteInstanceDialog"
                     Title="删除版本">
@@ -63,7 +64,7 @@
                     </StackPanel>
 
                     <Grid Name="TargetRow" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <TextBox Name="TargetBox" Watermark="存档保存目录" />
+                        <privacy:PrivateTextBox Name="TargetBox" Watermark="存档保存目录" />
                         <Button Grid.Column="1"
                                 Name="BrowseButton"
                                 Classes="Ghost"
@@ -85,7 +86,7 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                                                <TextBlock Text="{Binding RelativePath}"
+                                                <TextBlock Text="{privacy:PrivateText RelativePath, SavePath=True}"
                                                            FontSize="11"
                                                            TextTrimming="CharacterEllipsis" />
                                                 <TextBlock Grid.Column="1"

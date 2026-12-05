@@ -1,5 +1,6 @@
 <views:DialogWindow xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:privacy="using:ModificationsKnown.App.Presentation"
                     xmlns:views="using:ModificationsKnown.App.Views"
                     x:Class="ModificationsKnown.App.Views.LinkNexusDialog"
                     Title="关联 Nexus 模组">
@@ -51,7 +52,7 @@
                                 <Grid ColumnDefinitions="*,Auto" Margin="4,5">
                                     <StackPanel Spacing="2">
                                         <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" />
-                                        <TextBlock Text="{Binding Summary}" Classes="caption" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{privacy:PrivateText Summary, PathsOnly=True}" Classes="caption" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Spacing="2" Margin="8,0,0,0">
                                         <TextBlock Text="{Binding Author}" Classes="caption" HorizontalAlignment="Right" />

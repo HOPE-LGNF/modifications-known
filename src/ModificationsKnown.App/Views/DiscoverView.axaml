@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:privacy="using:ModificationsKnown.App.Presentation"
              xmlns:views="using:ModificationsKnown.App.Views"
              x:Class="ModificationsKnown.App.Views.DiscoverView">
     <UserControl.Resources>
@@ -71,7 +72,7 @@
                             Command="{Binding OpenSettingsCommand}" />
                 </Grid>
             </Border>
-            <TextBlock Text="{Binding ResultSummary}"
+            <TextBlock Text="{privacy:PrivateText ResultSummary}"
                        Classes="muted"
                        FontSize="12" />
         </StackPanel>
@@ -124,7 +125,7 @@
                                         <TextBlock Text="{Binding Author}"
                                                    Classes="muted"
                                                    FontSize="10" />
-                                        <TextBlock Text="{Binding SummaryText}"
+                                        <TextBlock Text="{privacy:PrivateText SummaryText, PathsOnly=True}"
                                                    Classes="muted"
                                                    FontSize="10"
                                                    MaxHeight="28"
@@ -241,7 +242,7 @@
                                     <TextBlock Text="{Binding SelectedCard.FileSize}" Classes="caption" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <SelectableTextBlock x:Name="DescriptionText"
-                                                     Text="{Binding Details.DescriptionText}"
+                                                     Text="{privacy:PrivateText Details.DescriptionText, PathsOnly=True}"
                                                      FontSize="12"
                                                      Foreground="{DynamicResource TextSecondaryBrush}"
                                                      SelectionBrush="{DynamicResource AccentSoftBrush}"
@@ -277,7 +278,7 @@
                                     <TextBlock Text="{Binding SelectedFileLabel}" FontSize="12" />
                                     <TextBlock Text="{Binding SelectedVersionLabel}" Classes="caption" />
                                 </StackPanel>
-                                <TextBlock Text="{Binding InstallHint}" Classes="caption" />
+                                <TextBlock Text="{privacy:PrivateText InstallHint}" Classes="caption" />
                             </StackPanel>
 
                             <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="18,0" />
@@ -296,7 +297,7 @@
                                     <Button Classes="Ghost"
                                             Content="通过浏览器 NXM 下载"
                                             IsEnabled="{Binding NxmRegistered}"
-                                            ToolTip.Tip="{Binding NxmRegistrationHint}"
+                                            ToolTip.Tip="{privacy:PrivateText NxmRegistrationHint}"
                                             ToolTip.ShowOnDisabled="True"
                                             Command="{Binding OpenNexusFilePageCommand}" />
                                     <Button Grid.Column="1"
@@ -305,7 +306,7 @@
                                             IsVisible="{Binding NxmNotRegistered}"
                                             Command="{Binding RegisterNxmCommand}" />
                                 </Grid>
-                                <TextBlock Text="{Binding NxmRegistrationHint}"
+                                <TextBlock Text="{privacy:PrivateText NxmRegistrationHint}"
                                            Classes="caption"
                                            TextWrapping="Wrap" />
                                 <Button Classes="Ghost"
@@ -318,7 +319,7 @@
                                              Maximum="100"
                                              Value="{Binding DownloadProgress}"
                                              Height="6" />
-                                <TextBlock Text="{Binding DownloadStatus}"
+                                <TextBlock Text="{privacy:PrivateText DownloadStatus}"
                                            Classes="caption"
                                            TextWrapping="Wrap" />
                                 <views:InfoHint Label="为什么？"

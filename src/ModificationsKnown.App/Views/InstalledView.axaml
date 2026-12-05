@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:privacy="using:ModificationsKnown.App.Presentation"
              xmlns:views="using:ModificationsKnown.App.Views"
              xmlns:vm="using:ModificationsKnown.App.ViewModels"
              x:Class="ModificationsKnown.App.Views.InstalledView">
@@ -18,13 +19,13 @@
                         <TextBlock Text="{Binding EnabledLabel, StringFormat='已启用 {0}'}"
                                    Classes="caption"
                                    VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding UpdateSummary}"
+                        <TextBlock Text="{privacy:PrivateText UpdateSummary}"
                                    Classes="caption"
                                    Foreground="{DynamicResource WarningBrush}"
                                    VerticalAlignment="Center"
                                    IsVisible="{Binding ShowUpdateSummary}" />
                     </StackPanel>
-                    <TextBlock Text="{Binding PluginsPath}"
+                    <TextBlock Text="{privacy:PrivateText PluginsPath}"
                                Classes="mono"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                TextTrimming="CharacterEllipsis" />
@@ -71,7 +72,7 @@
                                   PlaceholderText="未选择">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Name}" />
+                                    <TextBlock Text="{privacy:PrivateText Name}" />
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
@@ -126,7 +127,7 @@
                                     Command="{Binding InstallLocalArchiveCommand}" />
                         </StackPanel>
                         <TextBlock Grid.Column="1"
-                                   Text="{Binding GroupHint}"
+                                   Text="{privacy:PrivateText GroupHint}"
                                    Classes="caption"
                                    VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" />
@@ -155,7 +156,7 @@
         <Grid Grid.Row="3">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="8">
-                    <TextBlock Text="{Binding EmptyMessage}"
+                    <TextBlock Text="{privacy:PrivateText EmptyMessage}"
                                Classes="muted"
                                TextWrapping="Wrap"
                                IsVisible="{Binding EmptyMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -226,7 +227,7 @@
                                                     </Border>
                                                 </StackPanel>
 
-                                                <TextBlock Text="{Binding PackagePath}"
+                                                <TextBlock Text="{privacy:PrivateText PackagePath}"
                                                            Classes="mono"
                                                            FontSize="10"
                                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -241,7 +242,7 @@
                                                         <TextBlock Text="{Binding FileStateLabel}"
                                                                    FontSize="11"
                                                                    Classes="muted"
-                                                                   ToolTip.Tip="{Binding FileStateTooltip}" />
+                                                                   ToolTip.Tip="{privacy:PrivateText FileStateTooltip}" />
                                                     </Border>
                                                     <Border Background="{DynamicResource SurfaceAltBrush}"
                                                             BorderBrush="{DynamicResource BorderBrush}"
@@ -278,7 +279,7 @@
                                                                       Command="{Binding UpdateCommand}" />
                                                             <Separator />
                                                             <MenuItem Header="打开目录"
-                                                                      ToolTip.Tip="{Binding PackagePath}"
+                                                                      ToolTip.Tip="{privacy:PrivateText PackagePath}"
                                                                       Command="{Binding OpenDirectoryCommand}" />
                                                             <MenuItem Header="在 Nexus 打开"
                                                                       IsVisible="{Binding IsNexusMatched}"
@@ -338,7 +339,7 @@
                                                     </Border>
                                                     <TextBlock Text="{Binding SourceLabel}" Classes="caption" VerticalAlignment="Center" />
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding PackagePath}"
+                                                <TextBlock Text="{privacy:PrivateText PackagePath}"
                                                            Classes="mono"
                                                            FontSize="10"
                                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -346,7 +347,7 @@
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                                 <Button Classes="Ghost" Content="打开目录"
-                                                        ToolTip.Tip="{Binding PackagePath}"
+                                                        ToolTip.Tip="{privacy:PrivateText PackagePath}"
                                                         Command="{Binding OpenDirectoryCommand}" />
                                                 <Button Classes="Ghost" Content="更新"
                                                         IsVisible="{Binding HasUpdate}"

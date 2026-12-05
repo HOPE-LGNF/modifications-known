@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ModificationsKnown.App.Presentation;
 using ModificationsKnown.App.Services;
 using ModificationsKnown.Core.Diagnostics;
 using ModificationsKnown.Core.Games;
@@ -54,6 +55,15 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private bool _preventMultipleInstances = true;
 
     [ObservableProperty]
+    private bool _hideUserName;
+
+    [ObservableProperty]
+    private bool _anonymizeConsole;
+
+    partial void OnHideUserNameChanged(bool value) => PrivacyDisplay.Current.HideUserName = value;
+    partial void OnAnonymizeConsoleChanged(bool value) => PrivacyDisplay.Current.AnonymizeConsole = value;
+
+    [ObservableProperty]
     private bool _isBusy;
 
     [ObservableProperty]
@@ -68,9 +78,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     [ObservableProperty]
     private string _appUpdateStatus = "检查 GitHub Release 是否有新版本。";
 
-    private string? _pendingUpdateAssetUrl;
-    private string? _pendingUpdateSha256;
-    private string _pendingReleaseUrl = string.Empty;
+    private string _pendingReleaseUrl = AppUpdateService.OfficialReleasePage;
 
     public string CurrentAppVersion => $"v{_appUpdates.CurrentVersion}";
 
@@ -117,7 +125,9 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         nameof(PageSize),
         nameof(IncludeAdultMods),
         nameof(ConfirmBeforeDelete),
-        nameof(PreventMultipleInstances)
+        nameof(PreventMultipleInstances),
+        nameof(HideUserName),
+        nameof(AnonymizeConsole)
     ];
 
     public bool HasUnsavedChanges
@@ -131,7 +141,9 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
                    || Math.Clamp(PageSize, 1, 100) != saved.PageSize
                    || IncludeAdultMods != saved.IncludeAdultMods
                    || ConfirmBeforeDelete != saved.ConfirmBeforeDelete
-                   || PreventMultipleInstances != saved.PreventMultipleInstances;
+                   || PreventMultipleInstances != saved.PreventMultipleInstances
+                   || HideUserName != saved.HideUserName
+                   || AnonymizeConsole != saved.AnonymizeConsole;
         }
     }
 
@@ -559,6 +571,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             _settings.Current.IncludeAdultMods = IncludeAdultMods;
             _settings.Current.ConfirmBeforeDelete = ConfirmBeforeDelete;
             _settings.Current.PreventMultipleInstances = PreventMultipleInstances;
+            _settings.Current.HideUserName = HideUserName;
+            _settings.Current.AnonymizeConsole = AnonymizeConsole;
             await _settings.SaveAsync();
             OnPropertyChanged(nameof(HasUnsavedChanges));
             _shell.SetStatus("设置已保存。", StatusKind.Success);
@@ -690,12 +704,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         AppUpdateStatus = "正在检查更新…";
         try
         {
-            var check = await _appUpdates.CheckAsync();
-            _pendingUpdateAssetUrl = check.AssetUrl;
-            _pendingUpdateSha256 = check.AssetSha256;
-            _pendingReleaseUrl = check.ReleaseUrl;
-            AppUpdateAvailable = check.HasUpdate;
-            AppUpdateStatus = check.Message;
+            await RefreshAppUpdateAsync();
         }
         finally
         {
@@ -703,18 +712,34 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         }
     }
 
+    private async Task<AppUpdateCheck> RefreshAppUpdateAsync(bool forInstallation = false)
+    {
+        var check = await _appUpdates.CheckAsync(forInstallation: forInstallation);
+        DisplayAppUpdate(check);
+        return check;
+    }
+
+    private void DisplayAppUpdate(AppUpdateCheck check)
+    {
+        _pendingReleaseUrl = check.ReleaseUrl;
+        AppUpdateAvailable = check.HasUpdate;
+        AppUpdateStatus = check.Message;
+    }
+
     [RelayCommand]
     private async Task InstallAppUpdateAsync()
     {
         if (!AppUpdateAvailable) return;
+        var check = await RefreshAppUpdateAsync(forInstallation: true);
+        if (!check.HasUpdate) return;
 
-        if (string.IsNullOrWhiteSpace(_pendingUpdateAssetUrl))
+        if (string.IsNullOrWhiteSpace(check.AssetUrl))
         {
             OpenReleasePage();
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(_pendingUpdateSha256))
+        if (string.IsNullOrWhiteSpace(check.AssetSha256))
         {
             AppUpdateStatus = "Release 未提供 SHA-256 校验值，已打开 Release 页，请手动下载并核对。";
             OpenReleasePage();
@@ -723,10 +748,14 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
         var confirmed = await _dialogs.ConfirmDangerAsync(
             "安装启动器更新",
-            "将下载新版本并关闭当前启动器，替换完成后自动重新启动。\n\n请先保存正在进行的操作。继续吗？",
+            $"将下载 v{check.LatestVersion} 并关闭当前启动器，替换完成后自动重新启动。\n\n请先保存正在进行的操作。继续吗？",
             "下载并安装",
             "取消");
         if (!confirmed) return;
+
+        check = await _appUpdates.RecheckConfirmedInstallAsync(check);
+        DisplayAppUpdate(check);
+        if (!check.HasUpdate || check.AssetUrl is null || check.AssetSha256 is null) return;
 
         var target = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
@@ -738,10 +767,10 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
         var downloadDirectory = Path.Combine(Path.GetTempPath(), "ModificationsKnown-update");
         Directory.CreateDirectory(downloadDirectory);
-        var downloaded = Path.Combine(downloadDirectory, $"ModificationsKnown-{DateTime.Now:HHmmss}.exe");
+        var downloaded = Path.Combine(downloadDirectory, $"ModificationsKnown-{Guid.NewGuid():N}.exe");
 
         AppUpdateStatus = "正在下载更新…";
-        if (!await _appUpdates.DownloadAsync(_pendingUpdateAssetUrl, downloaded, _pendingUpdateSha256))
+        if (!await _appUpdates.DownloadAsync(check.AssetUrl, downloaded, check.AssetSha256))
         {
             AppUpdateStatus = "下载校验失败（SHA-256 不匹配或网络失败），已打开 Release 页。";
             OpenReleasePage();
@@ -798,16 +827,16 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         }
     }
 
+    [RelayCommand]
     private void OpenReleasePage()
     {
-        if (string.IsNullOrWhiteSpace(_pendingReleaseUrl)) return;
         try
         {
             Process.Start(new ProcessStartInfo(_pendingReleaseUrl) { UseShellExecute = true });
         }
-        catch
+        catch (Exception exception)
         {
-            // Status text already explains the failure.
+            AppUpdateStatus = $"打开 Release 页失败：{exception.Message}。地址：{_pendingReleaseUrl}";
         }
     }
 
@@ -862,6 +891,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             IncludeAdultMods = _settings.Current.IncludeAdultMods;
             ConfirmBeforeDelete = _settings.Current.ConfirmBeforeDelete;
             PreventMultipleInstances = _settings.Current.PreventMultipleInstances;
+            HideUserName = _settings.Current.HideUserName;
+            AnonymizeConsole = _settings.Current.AnonymizeConsole;
         }
         finally
         {

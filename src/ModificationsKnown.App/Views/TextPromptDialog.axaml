@@ -1,5 +1,6 @@
 <views:DialogWindow xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:privacy="using:ModificationsKnown.App.Presentation"
                     xmlns:views="using:ModificationsKnown.App.Views"
                     x:Class="ModificationsKnown.App.Views.TextPromptDialog"
                     Title="输入">
@@ -31,7 +32,7 @@
                            Classes="muted"
                            FontSize="13"
                            TextWrapping="Wrap" />
-                <TextBox Name="ValueBox"
+                <privacy:PrivateTextBox Name="ValueBox"
                          Watermark="名称"
                          Margin="0,2,0,0"
                          KeyDown="OnValueKeyDown" />

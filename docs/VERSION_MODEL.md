@@ -69,6 +69,8 @@ AppSettings
 - 每个实例按游戏目录 hash 生成独立 profile；
 - 启动前将 `%LocalLow%\Orsoniks\CasualtiesUnknown` junction 到当前 profile；
 - profile 固定在默认 AppData 目录，不跟随自定义数据目录移动；
+- 存档页在后台只读识别当前实例的 `save.sv`、QoL Unknown 槽位及 sidecar、Together 世界/玩家文件和联机规则。存档中的层级与时间字段和磁盘修改时间分别展示。遇到未知或损坏格式，保留文件条目；
+- 版本按实例的正式版/Demo 类型以及经核对的 Unity 构建标识识别，未知标识显示为未知。只有已验证的单角色 Demo、缺少角色字段、正文符合原版且未发现模组证据时才显示“Experiment（推断）”。带扩展字段、显式未知角色或模组存档保持未知。
 - 用户已确认 2026-11-15 真机回归成功；删除实例的存档复制/移动/保留流程也已确认。
 
 ### 更新

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:privacy="using:ModificationsKnown.App.Presentation"
         xmlns:vm="using:ModificationsKnown.App.ViewModels"
         xmlns:views="using:ModificationsKnown.App.Views"
         x:Class="ModificationsKnown.App.Views.MainWindow"
@@ -134,15 +135,16 @@
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal"
                                             Spacing="8"
-                                            ToolTip.Tip="{Binding GameDirectory}">
+                                            ToolTip.Tip="{privacy:PrivateText GameDirectory}">
                                     <Ellipse Width="7"
                                              Height="7"
                                              Fill="{DynamicResource AccentBrush}"
                                              VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding PillLabel}"
-                                               FontSize="12"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
+                                    <TextBlock FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                                        <Run Text="{privacy:PrivateText DisplayLabel}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding BepInExLabel}" />
+                                    </TextBlock>
                                 </StackPanel>
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
@@ -204,13 +206,13 @@
                          VerticalAlignment="Center"
                          Margin="0,0,9,0" />
                 <TextBlock Grid.Column="1"
-                           Text="{Binding StatusMessage}"
+                           Text="{privacy:PrivateText StatusMessage}"
                            FontSize="11"
                            Foreground="{DynamicResource TextSecondaryBrush}"
                            TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
                 <TextBlock Grid.Column="2"
-                           Text="{Binding FooterText}"
+                           Text="{privacy:PrivateText FooterText}"
                            FontSize="11"
                            Foreground="{DynamicResource TextSecondaryBrush}"
                            VerticalAlignment="Center"
@@ -238,7 +240,7 @@
                 <Ellipse Width="7" Height="7"
                          VerticalAlignment="Center"
                          Fill="{Binding ToastBrush}" />
-                <TextBlock Text="{Binding ToastMessage}"
+                <TextBlock Text="{privacy:PrivateText ToastMessage}"
                            FontSize="11"
                            MaxWidth="560"
                            TextWrapping="Wrap" />
@@ -301,7 +303,7 @@
                                FontSize="20"
                                FontWeight="SemiBold"
                                HorizontalAlignment="Center" />
-                    <TextBlock Text="{Binding DropHint}"
+                    <TextBlock Text="{privacy:PrivateText DropHint}"
                                Classes="muted"
                                HorizontalAlignment="Center" />
                 </StackPanel>

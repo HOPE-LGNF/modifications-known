@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:privacy="using:ModificationsKnown.App.Presentation"
              xmlns:views="using:ModificationsKnown.App.Views"
              x:Class="ModificationsKnown.App.Views.SettingsView">
     <Grid RowDefinitions="*,Auto">
@@ -27,7 +28,7 @@
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>
-                        <TextBlock Text="{Binding InstanceHint}"
+                        <TextBlock Text="{privacy:PrivateText InstanceHint}"
                                    Classes="caption"
                                    VerticalAlignment="Center"
                                    TextWrapping="Wrap" />
@@ -55,7 +56,7 @@
                                         Padding="10"
                                         Margin="0,0,0,6">
                                     <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                                        <TextBox Text="{Binding Alias, Mode=TwoWay}"
+                                        <privacy:PrivateTextBox RawText="{Binding Alias, Mode=TwoWay}"
                                                  Width="150"
                                                  Watermark="版本显示名"
                                                  KeyDown="OnAliasKeyDown" />
@@ -74,7 +75,7 @@
                                             </Border>
                                         </StackPanel>
                                         <TextBlock Grid.Column="2"
-                                                   Text="{Binding Path}"
+                                                   Text="{privacy:PrivateText Path}"
                                                    Classes="mono"
                                                    FontSize="10"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
@@ -153,10 +154,10 @@
                     </Grid>
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                         <TextBlock Text="账号类型" Classes="muted" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding AccountStatus}" Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{privacy:PrivateText AccountStatus}" Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap" />
                         <Button Grid.Column="2" Classes="Ghost" Content="检查账号" Command="{Binding CheckAccountCommand}" />
                     </Grid>
-                    <TextBlock Text="{Binding ConnectionStatus}"
+                    <TextBlock Text="{privacy:PrivateText ConnectionStatus}"
                                Classes="caption"
                                TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="Auto,160,Auto,120,Auto,*" ColumnSpacing="10">
@@ -191,7 +192,7 @@
                                Classes="muted"
                                FontSize="12"
                                TextWrapping="Wrap" />
-                    <TextBlock Text="{Binding NxmProtocolStatus}"
+                    <TextBlock Text="{privacy:PrivateText NxmProtocolStatus}"
                                Classes="caption"
                                TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -212,6 +213,13 @@
             <Border Classes="card">
                 <StackPanel Spacing="12">
                     <TextBlock Text="行为与数据" Classes="h2" />
+                    <ToggleSwitch Content="界面隐藏本机用户名"
+                                  IsChecked="{Binding HideUserName, Mode=TwoWay}"
+                                  OnContent="开启" OffContent="关闭" />
+                    <CheckBox Content="控制台隐藏本机用户名（替换为 ***）"
+                              IsChecked="{Binding AnonymizeConsole, Mode=TwoWay}" />
+                    <TextBlock Classes="caption" TextWrapping="Wrap"
+                               Text="两个开关独立，即时预览，保存设置后下次启动继续生效。替换 MK 显示的本机用户目录名和明确标出的用户名。界面也会隐藏 Together 存档列表中的玩家目录标识。文件选择器、资源管理器和磁盘日志仍显示原始路径；模组作者署名保留。" />
                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                         <TextBlock Text="删除确认" Classes="muted" VerticalAlignment="Center" />
                         <ToggleSwitch Grid.Column="1"
@@ -236,7 +244,7 @@
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
                         <StackPanel Spacing="2">
                             <TextBlock Text="日志目录" Classes="muted" FontSize="11" />
-                            <TextBlock Text="{Binding LogDirectory}"
+                            <TextBlock Text="{privacy:PrivateText LogDirectory}"
                                        Classes="mono"
                                        FontSize="10"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
@@ -252,7 +260,7 @@
                     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                         <StackPanel Spacing="2">
                             <TextBlock Text="数据目录" Classes="muted" FontSize="11" />
-                            <TextBlock Text="{Binding DataRoot}"
+                            <TextBlock Text="{privacy:PrivateText DataRoot}"
                                        Classes="mono"
                                        FontSize="10"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
@@ -293,12 +301,15 @@
                                 Content="检查更新"
                                 IsEnabled="{Binding !IsCheckingAppUpdate}"
                                 Command="{Binding CheckAppUpdateCommand}" />
+                        <Button Classes="Ghost"
+                                Content="打开官方发布页"
+                                Command="{Binding OpenReleasePageCommand}" />
                         <Button Classes="Primary"
                                 Content="下载并安装"
                                 IsVisible="{Binding AppUpdateAvailable}"
                                 Command="{Binding InstallAppUpdateCommand}" />
                     </StackPanel>
-                    <TextBlock Text="{Binding AppUpdateStatus}"
+                    <TextBlock Text="{privacy:PrivateText AppUpdateStatus}"
                                Classes="caption"
                                TextWrapping="Wrap"
                                Foreground="{DynamicResource TextSecondaryBrush}" />

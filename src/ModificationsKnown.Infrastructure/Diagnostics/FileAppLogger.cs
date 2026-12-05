@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using ModificationsKnown.Core.Diagnostics;
 using ModificationsKnown.Infrastructure.Storage;
 
@@ -8,14 +9,25 @@ public sealed class FileAppLogger : IAppLogger
 {
     private readonly object _gate = new();
     private readonly string _sessionFile;
+    private readonly Func<bool>? _anonymizeConsole;
+    private readonly Func<string?>? _apiKey;
+    private readonly TextWriter _console;
+    private static readonly Regex AuthorizationParameter = new(
+        @"(?<prefix>[?&](?:key|apikey|api_key|token|md5|signature)=|\bapi[-_]?key\s*[:=]\s*|\bAuthorization:\s*(?:Bearer|Basic)\s+)[^&#\s""']+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public FileAppLogger()
+    public FileAppLogger(Func<bool>? anonymizeConsole = null, Func<string?>? apiKey = null,
+        string? logDirectory = null, TextWriter? console = null)
     {
-        AppPaths.EnsureCreated();
-        _sessionFile = Path.Combine(AppPaths.LogsDirectory, $"launcher-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        _anonymizeConsole = anonymizeConsole;
+        _apiKey = apiKey;
+        _console = console ?? Console.Out;
+        LogDirectory = logDirectory ?? AppPaths.LogsDirectory;
+        Directory.CreateDirectory(LogDirectory);
+        _sessionFile = Path.Combine(LogDirectory, $"launcher-{DateTime.Now:yyyyMMdd-HHmmss}.log");
     }
 
-    public string LogDirectory => AppPaths.LogsDirectory;
+    public string LogDirectory { get; }
 
     public void Debug(string message) => Write("DEBUG", message);
 
@@ -45,7 +57,11 @@ public sealed class FileAppLogger : IAppLogger
 
     private void Write(string level, string message)
     {
-        var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}";
+        var key = _apiKey?.Invoke();
+        if (!string.IsNullOrWhiteSpace(key)) message = message.Replace(key, "***", StringComparison.Ordinal);
+        message = AuthorizationParameter.Replace(message, "${prefix}***");
+        var prefix = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] [{level}] ";
+        var line = prefix + message;
 
         lock (_gate)
         {
@@ -63,7 +79,7 @@ public sealed class FileAppLogger : IAppLogger
 
         try
         {
-            Console.WriteLine(line);
+            _console.WriteLine(_anonymizeConsole?.Invoke() == true ? prefix + UserNameRedactor.Local.Redact(message) : line);
         }
         catch
         {

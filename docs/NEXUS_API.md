@@ -93,11 +93,10 @@ NXM 是 Nexus 文件页“Mod manager download”生成的 `nxm://` 链接。MK 
 
 ```text
 GET /mods/{mod_id}/files
-GET /mod-file-versions/{mod_file_id}/versions
-GET /games/{game_domain}/mod-file-versions/{id}/download-link
+GET /mod-files/{mod_file_id}/versions
 ```
 
-为了不漏掉非 active 文件中的新版本，检查会遍历 mod 的所有文件/版本，取版本号最高者。检查与更新共用同一份内存缓存，避免“检查说有更新、更新却说已是最新”。
+需要精查的模组会遍历全部文件与版本，选出有效版本最高的文件。检查与执行更新使用相同的候选。已知游戏、有账号凭据且有历史成功基线时，可先取 `GET /v1/games/{domain}/mods/updated.json?period=1d|1w|1m` 来筛选。活动接口不可用时沿用精查；429 则进入冷却。每批最多同时精查两个远端模组。生成下载链接属于实际更新步骤。
 
 限制：
 

@@ -1,3 +1,4 @@
+using ModificationsKnown.App.Presentation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -13,6 +14,8 @@ public partial class DeleteInstanceDialog : DialogWindow
     private readonly GameInstallation _installation;
     private readonly IReadOnlyList<InstanceSaveFile> _saves;
     private readonly string _profileDirectory;
+    private string _knownTarget;
+    private InstanceDeletionPlan? _reviewedPlan;
     private DispatcherTimer? _confirmTimer;
     private int _confirmSeconds;
 
@@ -41,9 +44,10 @@ public partial class DeleteInstanceDialog : DialogWindow
         _profileDirectory = profileDirectory;
         InitializeComponent();
 
-        InstanceLabel.Text = installation.DisplayLabel;
-        InstancePath.Text = installation.GameDirectory;
-        TargetBox.Text = suggestedTarget;
+        PrivateTextExtension.Set(InstanceLabel, TextBlock.TextProperty, installation.DisplayLabel);
+        PrivateTextExtension.Set(InstancePath, TextBlock.TextProperty, installation.GameDirectory);
+        _knownTarget = suggestedTarget;
+        TargetBox.RawText = suggestedTarget;
         SaveList.ItemsSource = saves;
         SaveCountLabel.Text = saves.Count == 0
             ? "没有找到存档文件。"
@@ -84,20 +88,29 @@ public partial class DeleteInstanceDialog : DialogWindow
         });
 
         if (folders.Count > 0)
-            TargetBox.Text = folders[0].Path.LocalPath;
+        {
+            _knownTarget = folders[0].Path.LocalPath;
+            TargetBox.RawText = _knownTarget;
+        }
     }
 
     private void OnNextClick(object? sender, RoutedEventArgs e)
     {
         StepOneError.IsVisible = false;
         var disposition = Disposition;
-        var target = TargetBox.Text?.Trim() ?? string.Empty;
+        var target = TargetBox.RawText?.Trim() ?? string.Empty;
 
         if (disposition is SaveDisposition.Copy or SaveDisposition.Move)
         {
             if (target.Length == 0)
             {
                 ShowError(StepOneError, "请选择存档目录，或改为“保持原位”。");
+                return;
+            }
+
+            if (target != _knownTarget && target.Contains("***", StringComparison.Ordinal))
+            {
+                ShowError(StepOneError, "请输入实际目录，或用“选择目录”指定位置。复制来的 *** 无法确定用户名。");
                 return;
             }
 
@@ -123,7 +136,9 @@ public partial class DeleteInstanceDialog : DialogWindow
             }
         }
 
-        SummaryText.Text = BuildSummary(disposition, target);
+        _reviewedPlan = new InstanceDeletionPlan(disposition,
+            disposition == SaveDisposition.Keep ? null : target, DeleteFolderCheck.IsChecked == true);
+        PrivateTextExtension.Set(SummaryText, TextBlock.TextProperty, BuildSummary(disposition, target));
         StepOnePanel.IsVisible = false;
         StepTwoPanel.IsVisible = true;
         StartConfirmCountdown();
@@ -206,18 +221,7 @@ public partial class DeleteInstanceDialog : DialogWindow
         _confirmTimer = null;
     }
 
-    private void OnConfirmClick(object? sender, RoutedEventArgs e)
-    {
-        var disposition = Disposition;
-        var target = disposition == SaveDisposition.Keep
-            ? null
-            : TargetBox.Text?.Trim();
-
-        Close(new InstanceDeletionPlan(
-            disposition,
-            string.IsNullOrWhiteSpace(target) ? null : target,
-            DeleteFolderCheck.IsChecked == true));
-    }
+    private void OnConfirmClick(object? sender, RoutedEventArgs e) => Close(_reviewedPlan);
 
     private void OnCancelClick(object? sender, RoutedEventArgs e)
     {
@@ -242,7 +246,7 @@ public partial class DeleteInstanceDialog : DialogWindow
 
     private static void ShowError(TextBlock target, string message)
     {
-        target.Text = message;
+        PrivateTextExtension.Set(target, TextBlock.TextProperty, message);
         target.IsVisible = true;
     }
 

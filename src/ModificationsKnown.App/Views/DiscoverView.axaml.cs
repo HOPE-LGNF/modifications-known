@@ -23,14 +23,12 @@ public partial class DiscoverView : UserControl
 
     private Point _descriptionDragStart;
     private bool _descriptionPointerDown;
-    private string _descriptionDragText = string.Empty;
 
     private void OnDescriptionPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         _descriptionPointerDown = true;
         _descriptionDragStart = e.GetPosition(this);
-        _descriptionDragText = (sender as SelectableTextBlock)?.SelectedText ?? string.Empty;
 
         var start = Math.Min(DescriptionText.SelectionStart, DescriptionText.SelectionEnd);
         var end = Math.Max(DescriptionText.SelectionStart, DescriptionText.SelectionEnd);
@@ -59,7 +57,7 @@ public partial class DiscoverView : UserControl
         var dy = position.Y - _descriptionDragStart.Y;
         if ((dx * dx) + (dy * dy) < 6) return;
 
-        var selected = _descriptionDragText;
+        var selected = DescriptionText.SelectedText;
         if (string.IsNullOrWhiteSpace(selected)) return;
 
         _descriptionPointerDown = false;
@@ -72,8 +70,7 @@ public partial class DiscoverView : UserControl
     private void OnDescriptionDragHandlePressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        _descriptionDragText = DescriptionText.SelectedText;
-        if (string.IsNullOrWhiteSpace(_descriptionDragText)) return;
+        if (string.IsNullOrWhiteSpace(DescriptionText.SelectedText)) return;
         _descriptionPointerDown = true;
         _descriptionDragStart = e.GetPosition(this);
     }

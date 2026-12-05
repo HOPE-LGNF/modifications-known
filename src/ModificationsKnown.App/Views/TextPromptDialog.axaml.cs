@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using ModificationsKnown.App.Presentation;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 
@@ -14,11 +16,11 @@ public partial class TextPromptDialog : DialogWindow
     public TextPromptDialog(string title, string message, string initialValue, string watermark)
         : this()
     {
-        Title = title;
-        TitleText.Text = title;
-        MessageText.Text = message;
+        PrivateTextExtension.Set(this, TitleProperty, title);
+        PrivateTextExtension.Set(TitleText, TextBlock.TextProperty, title);
+        PrivateTextExtension.Set(MessageText, TextBlock.TextProperty, message);
         ValueBox.Watermark = watermark;
-        ValueBox.Text = initialValue;
+        ValueBox.RawText = initialValue;
         Opened += (_, _) =>
         {
             ValueBox.Focus();
@@ -30,7 +32,7 @@ public partial class TextPromptDialog : DialogWindow
 
     private void Accept()
     {
-        var value = ValueBox.Text?.Trim() ?? string.Empty;
+        var value = ValueBox.RawText?.Trim() ?? string.Empty;
         if (value.Length == 0)
         {
             ErrorText.Text = "名称不能为空。";

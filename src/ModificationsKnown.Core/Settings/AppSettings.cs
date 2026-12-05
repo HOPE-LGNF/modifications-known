@@ -28,6 +28,10 @@ public sealed class AppSettings
     /// launch button offers to close the game instead of starting another copy.</summary>
     public bool PreventMultipleInstances { get; set; } = true;
 
+    public bool HideUserName { get; set; }
+
+    public bool AnonymizeConsole { get; set; }
+
     public bool IncludeAdultMods { get; set; }
 
     public int PageSize { get; set; } = 24;

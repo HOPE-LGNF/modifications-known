@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:privacy="using:ModificationsKnown.App.Presentation"
              x:Class="ModificationsKnown.App.Views.HomeView">
     <Grid ColumnDefinitions="360,*" ColumnSpacing="18">
 
@@ -11,7 +12,7 @@
                                FontSize="11"
                                FontWeight="SemiBold"
                                Foreground="{DynamicResource AccentBrush}" />
-                    <TextBlock Text="{Binding GameTitle}"
+                    <TextBlock Text="{privacy:PrivateText GameTitle}"
                                FontSize="28"
                                FontWeight="SemiBold"
                                TextWrapping="Wrap" />
@@ -28,12 +29,12 @@
                             CornerRadius="11"
                             IsVisible="{Binding HasGame}">
                         <StackPanel Spacing="9">
-                            <TextBlock Text="{Binding GamePath}"
+                            <TextBlock Text="{privacy:PrivateText GamePath}"
                                        Classes="mono"
                                        FontSize="10"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        TextTrimming="CharacterEllipsis"
-                                       ToolTip.Tip="{Binding GamePath}" />
+                                       ToolTip.Tip="{privacy:PrivateText GamePath}" />
                             <Grid ColumnDefinitions="*,*,*" ColumnSpacing="7">
                                 <Border Classes="stat-pill">
                                     <StackPanel Spacing="2">
@@ -102,7 +103,7 @@
                         </Grid>
                         <Grid ColumnDefinitions="*,Auto">
                             <TextBlock Text="当前 Mod 组" Classes="muted" FontSize="11" />
-                            <TextBlock Grid.Column="1" Text="{Binding CurrentGroupLabel}" FontSize="11" />
+                            <TextBlock Grid.Column="1" Text="{privacy:PrivateText CurrentGroupLabel}" FontSize="11" />
                         </Grid>
                     </StackPanel>
                 </StackPanel>
@@ -147,7 +148,7 @@
                                        FontSize="22"
                                        FontWeight="SemiBold"
                                        Margin="0,6,0,4" />
-                            <TextBlock Text="{Binding NexusAccountDetail}"
+                            <TextBlock Text="{privacy:PrivateText NexusAccountDetail}"
                                        Classes="caption"
                                        TextWrapping="Wrap" />
                         </StackPanel>
@@ -186,8 +187,8 @@
                                                                VerticalAlignment="Center" />
                                                 </Border>
                                                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" />
-                                                    <TextBlock Text="{Binding Detail}" Classes="caption" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{privacy:PrivateText Title}" FontSize="13" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{privacy:PrivateText Detail}" Classes="caption" TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <Button Grid.Column="2"
                                                         Classes="Ghost"
@@ -230,10 +231,10 @@
                                                            VerticalAlignment="Center" />
                                             </Border>
                                             <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="{Binding Title}"
+                                                <TextBlock Text="{privacy:PrivateText Title}"
                                                            FontSize="11"
                                                            TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding Detail}"
+                                                <TextBlock Text="{privacy:PrivateText Detail}"
                                                            Classes="caption"
                                                            TextWrapping="Wrap"
                                                            MaxLines="2" />
@@ -260,7 +261,7 @@
                             <TextBlock Text="存档与数据" Classes="h2" />
                             <StackPanel Spacing="2">
                                 <TextBlock Text="存档 profile" Classes="caption" />
-                                <TextBlock Text="{Binding SaveProfilePath}"
+                                <TextBlock Text="{privacy:PrivateText SaveProfilePath}"
                                            Classes="mono"
                                            FontSize="10"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -268,7 +269,7 @@
                             </StackPanel>
                             <StackPanel Spacing="2">
                                 <TextBlock Text="数据目录" Classes="caption" />
-                                <TextBlock Text="{Binding DataRoot}"
+                                <TextBlock Text="{privacy:PrivateText DataRoot}"
                                            Classes="mono"
                                            FontSize="10"
                                            Foreground="{DynamicResource TextSecondaryBrush}"

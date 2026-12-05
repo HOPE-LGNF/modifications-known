@@ -78,14 +78,14 @@ public partial class ModCardViewModel : ObservableObject
     public string DemoHintLabel =>
         MayBeDemoOnly && MentionsDemo ? "Demo 提示"
         : MayBeDemoOnly ? "可能 Demo"
-        : "作者提到 Demo";
+        : "作者提及 Demo";
 
     public string DemoHintTooltip =>
         MayBeDemoOnly && MentionsDemo
-            ? "最近更新在正式版发布（2026-11-09）之前，且作者说明提到 Demo。这仍不是“仅支持 Demo”的证明，请阅读原文确认。"
+            ? "最近更新在正式版发布（2026-11-09）之前，且作者提及 Demo，大概率仅限 Demo 版本使用，请阅读原文确认。"
             : MayBeDemoOnly
-                ? "最近更新在正式版发布（2026-11-09）之前，可能仅适配 Demo；请查看作者说明。"
-                : "作者说明提到 Demo，但不代表明确仅支持 Demo；请阅读原文确认。";
+                ? "最近更新在正式版发布（2026-11-09）之前，可能仅适配 Demo 版本，请查看作者说明。"
+                : "作者提及了 Demo，可能仅支持 Demo 版本，但此推测不绝对，请阅读原文确认。";
 }
 
 public partial class DiscoverViewModel : ObservableObject, IAsyncPage

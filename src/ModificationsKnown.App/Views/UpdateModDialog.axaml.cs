@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using ModificationsKnown.App.Presentation;
 using Avalonia.Interactivity;
 using ModificationsKnown.App.Services;
 
@@ -13,8 +15,8 @@ public partial class UpdateModDialog : DialogWindow
     public UpdateModDialog(string title, string message, bool showBackupOption = true)
         : this()
     {
-        TitleText.Text = title;
-        MessageText.Text = message;
+        PrivateTextExtension.Set(TitleText, TextBlock.TextProperty, title);
+        PrivateTextExtension.Set(MessageText, TextBlock.TextProperty, message);
         BackupCheck.IsVisible = showBackupOption;
     }
 
