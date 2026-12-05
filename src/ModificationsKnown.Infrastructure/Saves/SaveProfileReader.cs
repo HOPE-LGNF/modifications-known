@@ -12,7 +12,6 @@ public sealed record SaveProfileSnapshot(string Edition, IReadOnlyList<SaveProfi
 public static class SaveProfileReader
 {
     private const int MaxEntries = 1024;
-    private const int MaxDepth = 8;
 
     public static SaveProfileSnapshot Read(string profile, GameInstallation game, CancellationToken token = default)
     {
@@ -29,30 +28,25 @@ public static class SaveProfileReader
         catch (Exception e) when (IsReadError(e)) { return new(build.Label, files, "无法检查存档目录。", true); }
 
         // Breadth first so that root slots and their sidecars precede deep secondary files.
-        var directories = new Queue<(DirectoryInfo Directory, int Depth)>();
-        directories.Enqueue((root, 0));
+        var directories = new Queue<DirectoryInfo>();
+        directories.Enqueue(root);
         var visited = 0;
         while (directories.TryDequeue(out var next) && visited <= MaxEntries)
         {
             try
             {
-                if (HasLinkedAncestor(next.Directory)) { notices.Add("已跳过链接。"); continue; }
-                foreach (var item in next.Directory.EnumerateFileSystemInfos())
+                if (HasLinkedAncestor(next)) { notices.Add("已跳过链接。"); continue; }
+                foreach (var item in next.EnumerateFileSystemInfos())
                 {
                     token.ThrowIfCancellationRequested();
                     if (++visited > MaxEntries) { notices.Add("已达扫描条目上限，仅列出部分文件。"); break; }
                     try
                     {
                         if (item.Attributes.HasFlag(FileAttributes.ReparsePoint)) { notices.Add("已跳过链接。"); continue; }
-                        if (item is DirectoryInfo dir)
-                        {
-                            if (next.Depth < MaxDepth) directories.Enqueue((dir, next.Depth + 1));
-                            else notices.Add("已达目录深度上限。");
-                        }
-                        else if (item is FileInfo f && !f.Name.Equals(".mk-save-profile", StringComparison.OrdinalIgnoreCase))
-                        {
-                            files.Add(new(Path.GetRelativePath(root.FullName, f.FullName), f.Length, f.LastWriteTime));
-                        }
+                        var relative = Path.GetRelativePath(root.FullName, item.FullName);
+                        if (item is DirectoryInfo dir && SaveFileClassifier.IsGroupDirectory(relative)) directories.Enqueue(dir);
+                        else if (item is FileInfo f && SaveFileClassifier.IsGroupOwned(relative))
+                            files.Add(new(relative, f.Length, f.LastWriteTime));
                     }
                     catch (Exception e) when (IsReadError(e)) { notices.Add("部分文件无法读取。"); }
                 }
@@ -60,10 +54,12 @@ public static class SaveProfileReader
             catch (Exception e) when (IsReadError(e)) { notices.Add("部分目录无法读取。"); }
         }
 
-        var formats = new SaveFormats(root.FullName, build with { IsStockDemo = build.IsStockDemo && notices.Count == 0 }, files, token);
-        var result = files.OrderBy(f => SaveFormats.Priority(f.RelativePath))
-            .ThenBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .Select(formats.Describe).ToList();
+        var formats = new SaveFormats(root.FullName, build, files, token);
+        var result = files.Select(f => (File: f, Kind: SaveFileClassifier.Classify(f.RelativePath)))
+            .Where(row => SaveFileClassifier.IsVisible(row.Kind))
+            .OrderBy(row => row.Kind switch { SaveFileKind.Slot => 0, SaveFileKind.Current => 1, _ => 2 })
+            .ThenBy(row => row.File.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Select(row => formats.Describe(row.File, row.Kind)).ToList();
         return new(build.Label, result, string.Join(" ", notices), true);
     }
 
@@ -80,7 +76,7 @@ public static class SaveProfileReader
     internal static bool IsReadError(Exception e) => e is IOException or UnauthorizedAccessException or System.Security.SecurityException;
 }
 
-internal sealed record SaveBuild(string Label, bool IsStockDemo)
+internal sealed record SaveBuild(string Label, bool IsSingleCharacterDemo)
 {
     public static SaveBuild Detect(GameInstallation installation)
     {
@@ -113,8 +109,7 @@ internal sealed record SaveBuild(string Label, bool IsStockDemo)
             }
         }
         catch (Exception e) when (SaveProfileReader.IsReadError(e)) { }
-        return new($"{installation.Profile.EditionLabel} · {version ?? "构建版本未知"}",
-            version == "7.0.1" && !installation.HasBepInEx && !installation.HasPluginsDirectory);
+        return new($"{installation.Profile.EditionLabel} · {version ?? "构建版本未知"}", version == "7.0.1");
     }
 }
 
