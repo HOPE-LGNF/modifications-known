@@ -51,7 +51,7 @@ public partial class DiscoverViewModel
         _openNexusWithNxm = NxmRegistered;
     }
 
-    private async Task<(bool Proceed, InstalledMod? Target, bool Backup)> PrepareUpdateAsync(
+    private async Task<(bool Proceed, InstalledMod? Target, bool Backup, string? PreviousVersion)> PrepareUpdateAsync(
         GameInstallation installation,
         string nexusName,
         string gameScopedId,
@@ -64,26 +64,27 @@ public partial class DiscoverViewModel
         }
         catch
         {
-            return (true, null, false);
+            return (true, null, false, null);
         }
 
-        if (target is null) return (true, null, false);
+        if (target is null) return (true, null, false, null);
 
         var incoming = incomingVersion;
-        if (!string.IsNullOrWhiteSpace(incoming)
-            && !VersionText.IsNewer(incoming, target.UpdateVersion))
+        var installed = await _updateResolver.ResolveForReplacementAsync(target, incoming, _settings.Current.NexusGameDomain,
+            new NexusMatch(nexusName, gameScopedId, target.Source?.ModUid ?? string.Empty));
+        if (!string.IsNullOrWhiteSpace(incoming) && installed.Confirmed && !VersionText.IsNewer(incoming, installed.Version))
         {
-            var message = $"已安装「{target.Name}」{target.VersionLabel}，不低于要安装的 {VersionText.Label(incoming)}，已跳过。";
+            var message = $"已安装「{target.Name}」{VersionText.Label(installed.Version)}，不低于要安装的 {VersionText.Label(incoming)}，已跳过。";
             _shell.SetStatus(message, StatusKind.Info);
             DownloadStatus = message;
-            return (false, null, false);
+            return (false, null, false, null);
         }
 
         if (ModUpdateResolver.IsPluginsRoot(installation, target))
         {
             _shell.SetStatus("散放在 plugins 根目录的 DLL 无法安全更新；请先手动处理。", StatusKind.Warning);
             DownloadStatus = "无法更新散放 DLL。";
-            return (false, null, false);
+            return (false, null, false, null);
         }
 
         var incomingLabel = string.IsNullOrWhiteSpace(incoming)
@@ -91,15 +92,15 @@ public partial class DiscoverViewModel
             : VersionText.Label(incoming);
         var choice = await _dialogs.ConfirmUpdateAsync(
             "更新模组",
-            $"检测到已安装「{target.Name}」{target.VersionLabel}。\n\n将更新到 {incomingLabel}。旧版本会先移动到同盘暂存目录用于失败回滚；勾选备份时会再复制一份到 MK 数据目录。",
+            $"检测到已安装「{target.Name}」{VersionText.Label(installed.Version)}。\n\n将使用已下载的归档更新到 {incomingLabel}。旧版本会先移动到同盘暂存目录用于失败回滚；勾选备份时会再复制一份到 MK 数据目录。",
             showBackupOption: true);
         if (choice is null)
         {
             DownloadStatus = "已取消更新。";
-            return (false, null, false);
+            return (false, null, false, null);
         }
 
-        return (true, target, choice.Backup);
+        return (true, target, choice.Backup, installed.Version);
     }
 
     [RelayCommand]
@@ -156,7 +157,7 @@ public partial class DiscoverViewModel
             DownloadStatus = "正在下载…";
             var extension = GetExtension(link.Url);
             var fileName = $"{PathSafety.GetSafeFileName(card.Summary.Name)}-{PathSafety.GetSafeFileName(effectiveVersion)}{extension}";
-            var destination = Path.Combine(AppPaths.DownloadsDirectory, fileName);
+            var destination = Path.Combine(_downloadsDirectory, fileName);
 
             var progress = new Progress<double>(value => DownloadProgress = value);
             var download = await _downloader.DownloadAsync(link.Url, destination, progress);
@@ -166,7 +167,7 @@ public partial class DiscoverViewModel
                 return;
             }
 
-            var (proceed, updateTarget, backup) = await PrepareUpdateAsync(
+            var (proceed, updateTarget, backup, previousVersion) = await PrepareUpdateAsync(
                 installation,
                 card.Summary.Name,
                 card.Summary.GameScopedId,
@@ -194,7 +195,7 @@ public partial class DiscoverViewModel
                     destination,
                     source,
                     backup,
-                    progress);
+                    progress, previousReleaseVersion: previousVersion);
                 installed = new ModInstallResult(
                     update.Success,
                     update.Message,
@@ -205,15 +206,7 @@ public partial class DiscoverViewModel
 
             if (installed.Success)
             {
-                await RecordSourceAsync(
-                    installation,
-                    installed,
-                    card.Summary.Name,
-                    _settings.Current.NexusGameDomain,
-                    card.Summary.GameScopedId,
-                    card.Summary.Id,
-                    effectiveVersion,
-                    file?.Id);
+                await RecordSourceAsync(installation, installed, source);
                 _shell.SetStatus(
                     installed.Message,
                     installed.AllSucceeded ? StatusKind.Success : StatusKind.Warning);
@@ -233,20 +226,12 @@ public partial class DiscoverViewModel
         {
             if (exception.StatusCode == 403)
             {
-                _pendingFreeDownload = new PendingFreeDownload(
-                    installation,
-                    _settings.Current.NexusGameDomain,
-                    long.TryParse(card.Summary.GameScopedId, out var mg) ? mg : 0,
-                    long.TryParse(file?.Id, out var fi) ? fi : 0,
-                    card.Name,
-                    effectiveVersion,
-                    card.Summary.Id,
-                    file?.Id);
+                _pendingFreeDownload = null;
                 DownloadStatus = nxmReady
                     ? "普通 API Key 无法获取直链。已打开 Nexus 文件页，请点击页面上的 “Slow download”，并允许浏览器打开 MK，MK 会接管 NXM 下载。"
                     : "普通 API Key 无法获取直链，且暂未使用 NXM。已打开普通 Nexus 文件页，请点击 Slow Download 下载压缩包，再拖入 MK 安装。";
                 ShowFreeDownloadWhy = true;
-                await OpenNexusFilePageAsync(card, version, file);
+                await OpenNexusFilePageAsync(card, version, file, installation);
                 _shell.SetStatus(DownloadStatus, StatusKind.Warning);
                 return;
             }
@@ -285,7 +270,8 @@ public partial class DiscoverViewModel
     private async Task OpenNexusFilePageAsync(
         ModCardViewModel? card,
         NexusFileVersion? version,
-        NexusModFile? file)
+        NexusModFile? file,
+        GameInstallation? pendingInstallation = null)
     {
         card ??= SelectedCard;
         version ??= SelectedVersion;
@@ -335,7 +321,12 @@ public partial class DiscoverViewModel
         }
 
         if (legacyFileId is not null)
+        {
             url += $"&file_id={legacyFileId.Value}";
+            if (pendingInstallation is not null && long.TryParse(modId, out var numericMod))
+                _pendingFreeDownload = new PendingFreeDownload(pendingInstallation, domain, numericMod,
+                    legacyFileId.Value, card.Name, card.Summary.Id);
+        }
         else
             _shell.SetStatus("未能解析这个文件的网站 file_id，已打开文件页；请手动选择文件。", StatusKind.Warning);
 
@@ -461,7 +452,7 @@ public partial class DiscoverViewModel
             HasNxmFallback = true;
             var extension = GetExtension(link.Url);
             var fileName = $"nxm-{nxm.ModId}-{nxm.FileId}{extension}";
-            var destination = Path.Combine(AppPaths.DownloadsDirectory, fileName);
+            var destination = Path.Combine(_downloadsDirectory, fileName);
 
             var progress = new Progress<double>(value => DownloadProgress = value);
             var download = await _downloader.DownloadAsync(link.Url, destination, progress);
@@ -477,7 +468,19 @@ public partial class DiscoverViewModel
 
             DownloadStatus = "正在读取 Nexus 元数据…";
             var nexusName = matchesPending ? pending!.NexusName : $"Nexus 模组 #{nxm.ModId}";
-            var nexusVersion = matchesPending ? pending!.Version : null;
+            var modId = nxm.ModId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string? nexusVersion = null;
+            try { nexusVersion = await _nexus.GetLegacyFileVersionAsync(nxm.GameDomain, modId, nxm.FileId); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.Warn($"[NXM] file metadata unavailable mod={modId} legacyFile={nxm.FileId}");
+            }
+            nexusVersion ??= NexusVersionText.ResolveLegacyFile(modId, null, new Uri(link.Url).Segments.LastOrDefault(), null);
+            if (nexusVersion is null)
+            {
+                var archive = await _operations.InspectArchiveAsync(destination);
+                if (archive.Packages.Count == 1) nexusVersion = archive.Packages[0].Version;
+            }
             var modUid = matchesPending ? pending!.ModUid : string.Empty;
             if (!matchesPending)
             {
@@ -485,7 +488,6 @@ public partial class DiscoverViewModel
                 {
                     var details = await _nexus.GetModAsync(nxm.GameDomain, nxm.ModId.ToString());
                     nexusName = details.Summary.Name;
-                    nexusVersion = details.Summary.Version;
                     modUid = details.Summary.Id;
                 }
                 catch (Exception exception)
@@ -494,7 +496,7 @@ public partial class DiscoverViewModel
                 }
             }
 
-            var (proceed, updateTarget, backup) = await PrepareUpdateAsync(
+            var (proceed, updateTarget, backup, previousVersion) = await PrepareUpdateAsync(
                 installation,
                 nexusName,
                 nxm.ModId.ToString(),
@@ -508,7 +510,7 @@ public partial class DiscoverViewModel
                 nxm.ModId.ToString(),
                 modUid,
                 nxm.FileId.ToString(),
-                nexusVersion);
+                nexusVersion) with { FileIdKind = PackageSource.LegacyUpload };
             ModInstallResult installed;
             if (updateTarget is null)
             {
@@ -522,7 +524,7 @@ public partial class DiscoverViewModel
                     destination,
                     source,
                     backup,
-                    progress);
+                    progress, previousReleaseVersion: previousVersion);
                 installed = new ModInstallResult(
                     update.Success,
                     update.Message,
@@ -533,15 +535,7 @@ public partial class DiscoverViewModel
 
             if (installed.Success)
             {
-                await RecordSourceAsync(
-                    installation,
-                    installed,
-                    nexusName,
-                    nxm.GameDomain,
-                    nxm.ModId.ToString(),
-                    modUid,
-                    nexusVersion,
-                    nxm.FileId.ToString());
+                await RecordSourceAsync(installation, installed, source);
             }
 
             if (installed.Success)
@@ -580,25 +574,11 @@ public partial class DiscoverViewModel
     private async Task RecordSourceAsync(
         GameInstallation installation,
         ModInstallResult result,
-        string nexusName,
-        string gameDomain,
-        string gameScopedId,
-        string modUid,
-        string? version,
-        string? fileId)
+        PackageSource source)
     {
         var sources = result.Packages
             .Where(package => package.Success)
-            .Select(package => new InstalledSource(
-                installation.GameDirectory,
-                package.PackageName,
-                nexusName,
-                gameDomain,
-                gameScopedId,
-                modUid,
-                version,
-                fileId,
-                DateTimeOffset.UtcNow))
+            .Select(package => InstalledSource.FromNexus(installation.GameDirectory, package.PackageName, source))
             .ToList();
 
         await _sources.RecordAsync(sources);

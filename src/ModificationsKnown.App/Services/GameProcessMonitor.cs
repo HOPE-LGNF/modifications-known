@@ -39,6 +39,39 @@ public sealed class GameProcessMonitor : IDisposable
     public bool IsRunning(GameInstallation installation) =>
         Count(installation) > 0;
 
+    /// <summary>Refresh immediately before changing files. If Windows hides a known game
+    /// executable's path, treat its matching installations as busy for this operation.</summary>
+    public bool IsRunningNow(GameInstallation installation) => IsAnyRunningNow([installation]);
+
+    public static bool IsAnyRunningNow(IReadOnlyList<GameInstallation> installations)
+    {
+        if (installations.Count == 0) return false;
+        var names = installations.Select(i => Path.GetFileNameWithoutExtension(i.ExecutablePath))
+            .Where(name => !string.IsNullOrEmpty(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var processes = Process.GetProcesses();
+        try
+        {
+            foreach (var process in processes)
+            {
+                try
+                {
+                    if (process.HasExited) continue;
+                    var path = process.MainModule?.FileName;
+                    if (path is not null && FindContaining(installations, Normalize(path)) is not null) return true;
+                    if (path is null && names.Contains(process.ProcessName)) return true;
+                }
+                catch (InvalidOperationException) { /* The process has exited. */ }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    try { if (names.Contains(process.ProcessName)) return true; }
+                    catch (InvalidOperationException) { /* Exited during the check. */ }
+                }
+            }
+            return false;
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
     public int Count(GameInstallation installation) =>
         _counts.TryGetValue(Normalize(installation.GameDirectory), out var count) ? count : 0;
 

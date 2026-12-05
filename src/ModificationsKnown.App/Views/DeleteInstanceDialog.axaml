@@ -42,7 +42,7 @@
                     <Border Height="1" Background="{DynamicResource BorderBrush}" />
 
                     <TextBlock Text="存档处理" FontSize="13" FontWeight="SemiBold" />
-                    <TextBlock Text="MK 为这个实例维护了独立存档目录。先决定如何保留它："
+                    <TextBlock Name="SaveScope" Text="请选择如何保留此实例的存档和公共配置。"
                                Classes="muted"
                                FontSize="11"
                                TextWrapping="Wrap" />
@@ -99,10 +99,6 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                             </ScrollViewer>
-                            <TextBlock Name="NoSavesLabel"
-                                       Text="该实例还没有存档文件。"
-                                       Classes="caption"
-                                       IsVisible="False" />
                         </StackPanel>
                     </Border>
 

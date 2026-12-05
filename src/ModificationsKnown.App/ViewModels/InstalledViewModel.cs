@@ -196,13 +196,18 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
     public ObservableCollection<ModGroup> Groups { get; } = [];
 
-    public Task OnActivatedAsync() => RefreshAsync();
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default) =>
+        IsCheckingUpdates || IsBusy && !_scanToken.IsCancellationRequested
+            ? Task.CompletedTask : RefreshCoreAsync(cancellationToken);
+
+    private CancellationToken _scanToken;
 
     [RelayCommand]
     private Task RefreshAsync() => RefreshCoreAsync();
 
-    private async Task RefreshCoreAsync()
+    private async Task RefreshCoreAsync(CancellationToken token = default)
     {
+        _scanToken = token;
         // A scan belongs to the installation selected when it starts. A newer
         // scan supersedes it; the old result must never be painted over the new
         // selection.
@@ -252,9 +257,9 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                 return;
             }
 
-            var mods = await _operations.ScanAsync(installation);
+            var mods = await _operations.ScanAsync(installation, token);
 
-            if (generation != _refreshGeneration
+            if (token.IsCancellationRequested || generation != _refreshGeneration
                 || !ReferenceEquals(_shell.Game.Selected, installation)
                 || !PathEquals(_shell.Game.Selected?.GameDirectory, installation.GameDirectory))
                 return;
@@ -281,7 +286,10 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         finally
         {
             if (generation == _refreshGeneration)
+            {
+                _scanToken = default;
                 IsBusy = false;
+            }
         }
     }
 
@@ -400,15 +408,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             installation ??= _shell.Game.Selected
                 ?? throw new InvalidOperationException("尚未选择游戏安装。");
             var sidecar = _sources.Get(installation.GameDirectory, mod.PackageId);
-            var source = sidecar is null
-                ? null
-                : PackageSource.Nexus(
-                    sidecar.NexusName,
-                    sidecar.GameDomain,
-                    sidecar.GameScopedId,
-                    sidecar.ModUid,
-                    sidecar.FileId,
-                    sidecar.Version);
+            var source = sidecar?.ToPackageSource();
 
             var result = await _operations.AdoptAsync(installation, mod, source);
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
@@ -580,9 +580,15 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
                 if (installed is not null && archived is not null)
                 {
-                    if (!string.IsNullOrWhiteSpace(archived.Version)
-                        && !string.IsNullOrWhiteSpace(installed.UpdateVersion)
-                        && !VersionText.IsNewer(archived.Version, installed.UpdateVersion))
+                    var release = new InstalledRelease(installed.UpdateVersion, "manifest");
+                    if (archived.Version is { } incoming && installed.Source is { GameDomain: { } domain, GameScopedId: { } modId } source)
+                    {
+                        release = await _updateResolver.ResolveForReplacementAsync(installed, incoming, domain,
+                            new NexusMatch(source.NexusName ?? installed.Name, modId, source.ModUid ?? string.Empty));
+                    }
+                    if (release.Confirmed && !string.IsNullOrWhiteSpace(archived.Version)
+                        && !string.IsNullOrWhiteSpace(release.Version)
+                        && !VersionText.IsNewer(archived.Version, release.Version))
                     {
                         failures.Add($"{Path.GetFileName(path)}：已安装 {installed.UpdateVersion}，归档版本 {archived.Version} 不高于当前，已跳过。");
                         continue;
@@ -590,16 +596,15 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
                     var choice = await _dialogs.ConfirmUpdateAsync(
                         "更新模组",
-                        $"检测到已安装「{installed.Name}」{installed.VersionLabel}。\n\n将使用本地归档 {Path.GetFileName(path)} 更新到 {VersionText.Label(archived.Version)}。旧版本可备份，失败会尝试恢复。",
+                        $"检测到已安装「{installed.Name}」{VersionText.Label(release.Version)}。\n\n将使用本地归档 {Path.GetFileName(path)} 更新到 {VersionText.Label(archived.Version)}。旧版本可备份，失败会尝试恢复。",
                         showBackupOption: true);
                     if (choice is null) continue;
 
-                    var update = await _updates.InstallReplacingAsync(
-                        installation,
-                        installed,
-                        path,
-                        (installed.Source ?? PackageSource.Local) with { Version = archived.Version, FileId = null },
-                        choice.Backup);
+                    var replacement = (installed.Source ?? PackageSource.Local) with { Version = archived.Version, FileId = null, FileIdKind = null };
+                    var update = await _updates.InstallReplacingAsync(installation, installed, path, replacement,
+                        choice.Backup, previousReleaseVersion: release.Version);
+                    if (update.Success && replacement is { Provider: "nexus", GameScopedId: not null, GameDomain: not null })
+                        await _sources.RecordAsync([InstalledSource.FromNexus(installation.GameDirectory, installed.PackageId, replacement)]);
                     last = new ModInstallResult(
                         update.Success,
                         update.Message,

@@ -42,6 +42,7 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
     private readonly ModGroupStore _groups = new();
     private DateTimeOffset _lastAccountCheck;
     private int _modCount;
+    private int _refreshGeneration;
 
     [ObservableProperty]
     private bool _hasGame;
@@ -174,11 +175,14 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
         }
     }
 
-    public Task OnActivatedAsync() => RefreshAsync();
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default) => RefreshCoreAsync(cancellationToken);
 
     [RelayCommand]
-    private async Task RefreshAsync()
+    private Task RefreshAsync() => RefreshCoreAsync(default);
+
+    private async Task RefreshCoreAsync(CancellationToken token)
     {
+        var generation = ++_refreshGeneration;
         IsBusy = true;
         try
         {
@@ -200,7 +204,7 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
                 CurrentGroupLabel = "—";
                 IsRunning = false;
                 RunningLabel = "未运行";
-                await RefreshNexusAccountAsync();
+                await RefreshNexusAccountAsync(generation, token);
                 return;
             }
 
@@ -215,11 +219,13 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
             SaveIsolationLabel = DescribeIsolation(installation);
             CurrentGroupLabel = DescribeCurrentGroup(installation.GameDirectory);
             UpdateRunningState();
-            await RefreshNexusAccountAsync();
+            await RefreshNexusAccountAsync(generation, token);
+            if (generation != _refreshGeneration || token.IsCancellationRequested) return;
 
             if (installation.HasPluginsDirectory)
             {
-                var mods = await _modManager.ScanAsync(installation);
+                var mods = await _modManager.ScanAsync(installation, token);
+                if (generation != _refreshGeneration || token.IsCancellationRequested) return;
                 SetModCounts(mods.Count, mods.Count(mod => mod.IsEnabled));
             }
             else
@@ -229,8 +235,11 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
         }
         finally
         {
-            RebuildChecklist();
-            IsBusy = false;
+            if (generation == _refreshGeneration)
+            {
+                if (!token.IsCancellationRequested) RebuildChecklist();
+                IsBusy = false;
+            }
         }
     }
 
@@ -356,7 +365,7 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
     [RelayCommand]
     private void GoTo(string page) => _shell.NavigateTo(page);
 
-    private async Task RefreshNexusAccountAsync()
+    private async Task RefreshNexusAccountAsync(int generation, CancellationToken token)
     {
         if (!NexusConfigured)
         {
@@ -369,7 +378,8 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
 
         try
         {
-            var status = await _nexus.GetAccountStatusAsync();
+            var status = await _nexus.GetAccountStatusAsync(token);
+            if (generation != _refreshGeneration || token.IsCancellationRequested) return;
             NexusAccountLabel = status.TierLabel;
             NexusAccountDetail = status.IsPremium
                 ? "Premium · 可直接生成下载链接"
@@ -377,12 +387,14 @@ public partial class HomeViewModel : ObservableObject, IAsyncPage
         }
         catch (Exception exception)
         {
+            if (generation != _refreshGeneration || token.IsCancellationRequested) return;
             NexusAccountLabel = "未知";
             NexusAccountDetail = $"账号查询失败：{exception.Message}";
         }
         finally
         {
-            _lastAccountCheck = DateTimeOffset.UtcNow;
+            if (generation == _refreshGeneration && !token.IsCancellationRequested)
+                _lastAccountCheck = DateTimeOffset.UtcNow;
         }
     }
 

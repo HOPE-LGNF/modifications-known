@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ModificationsKnown.Core.Diagnostics;
@@ -20,9 +21,17 @@ public sealed partial class PrivacyDisplay : ObservableObject
         @"^(?<prefix>(?:mp_save|mp_debug_save(?:[\\/](?!NAME_|STEAM_)[^\\/]+)?|(?:slot_[0-9]+|autosave)\.mp)[\\/](?:NAME_|STEAM_))[^\\/]+(?=[\\/])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public string FormatSavePath(string path) => HideUserName
-        ? TogetherPlayer.Replace(UserNameRedactor.Local.RedactPaths(path), "${prefix}***") : path;
+    // A value can be bound to text, tooltips and multiple open views. Their MultiBindings
+    // update synchronously, but only the first one needs to scan this immutable string.
+    // Weak keys release both the source and its display copy with the last consumer.
+    private readonly ConditionalWeakTable<string, string> _fields = new();
+    private readonly ConditionalWeakTable<string, string> _paths = new();
+    private readonly ConditionalWeakTable<string, string> _savePaths = new();
+
+    public string FormatSavePath(string path) => !HideUserName ? path : _savePaths.GetValue(path,
+        static raw => TogetherPlayer.Replace(UserNameRedactor.Local.RedactPaths(raw), "${prefix}***"));
 
     public string Format(string text, bool pathsOnly = false) => !HideUserName ? text
-        : pathsOnly ? UserNameRedactor.Local.RedactPaths(text) : UserNameRedactor.Local.Redact(text);
+        : pathsOnly ? _paths.GetValue(text, static raw => UserNameRedactor.Local.RedactPaths(raw))
+        : _fields.GetValue(text, static raw => UserNameRedactor.Local.Redact(raw));
 }

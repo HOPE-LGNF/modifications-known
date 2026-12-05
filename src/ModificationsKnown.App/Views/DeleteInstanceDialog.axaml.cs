@@ -12,7 +12,7 @@ namespace ModificationsKnown.App.Views;
 public partial class DeleteInstanceDialog : DialogWindow
 {
     private readonly GameInstallation _installation;
-    private readonly IReadOnlyList<InstanceSaveFile> _saves;
+    private readonly bool _grouped;
     private readonly string _profileDirectory;
     private string _knownTarget;
     private InstanceDeletionPlan? _reviewedPlan;
@@ -40,7 +40,7 @@ public partial class DeleteInstanceDialog : DialogWindow
         string suggestedTarget)
     {
         _installation = installation;
-        _saves = saves;
+        _grouped = !string.IsNullOrEmpty(profileDirectory) && InstanceDeletionService.HasGroupStorage(profileDirectory);
         _profileDirectory = profileDirectory;
         InitializeComponent();
 
@@ -49,10 +49,14 @@ public partial class DeleteInstanceDialog : DialogWindow
         _knownTarget = suggestedTarget;
         TargetBox.RawText = suggestedTarget;
         SaveList.ItemsSource = saves;
-        SaveCountLabel.Text = saves.Count == 0
-            ? "没有找到存档文件。"
-            : $"找到 {saves.Count} 个存档文件：";
-        NoSavesLabel.IsVisible = saves.Count == 0;
+        if (_grouped)
+        {
+            SaveScope.Text = "此实例使用存档组。完整归档包含活动组、历史组、组目录信息和公共配置，校验成功后两个原目录都保留。";
+            CopyRadio.Content = "完整归档到指定目录（保留原件）";
+            MoveRadio.IsVisible = false;
+            KeepRadio.Content = "全部保持原位";
+        }
+        SaveCountLabel.Text = saves.Count == 0 ? "未找到存档或配置文件。" : $"存档和配置文件（{saves.Count}）";
         SteamWarning.IsVisible = installation.GameDirectory.Contains(
             "steamapps",
             StringComparison.OrdinalIgnoreCase);
@@ -114,30 +118,19 @@ public partial class DeleteInstanceDialog : DialogWindow
                 return;
             }
 
-            try
-            {
-                var full = Path.GetFullPath(target);
-                if (Directory.Exists(full) && Directory.EnumerateFileSystemEntries(full).Any())
-                {
-                    ShowError(StepOneError, "目标目录已存在且不为空，请换一个空目录。");
-                    return;
-                }
-
-                if (IsInside(full, _profileDirectory) || IsInside(_profileDirectory, full))
-                {
-                    ShowError(StepOneError, "存档目录不能位于实例托管存档目录内，也不能是它的上级目录。");
-                    return;
-                }
-            }
-            catch (Exception exception)
-            {
-                ShowError(StepOneError, $"目录无效：{exception.Message}");
-                return;
-            }
         }
 
         _reviewedPlan = new InstanceDeletionPlan(disposition,
-            disposition == SaveDisposition.Keep ? null : target, DeleteFolderCheck.IsChecked == true);
+            disposition == SaveDisposition.Keep ? null : target, DeleteFolderCheck.IsChecked == true) { ReviewedWithGroups = _grouped };
+        try
+        {
+            InstanceDeletionService.ValidateLocations(_profileDirectory, _installation.GameDirectory, _reviewedPlan);
+        }
+        catch (Exception exception)
+        {
+            ShowError(StepOneError, exception.Message);
+            return;
+        }
         PrivateTextExtension.Set(SummaryText, TextBlock.TextProperty, BuildSummary(disposition, target));
         StepOnePanel.IsVisible = false;
         StepTwoPanel.IsVisible = true;
@@ -161,6 +154,10 @@ public partial class DeleteInstanceDialog : DialogWindow
 
         switch (disposition)
         {
+            case SaveDisposition.Copy when _grouped:
+                lines.Add($"  · 全部存档组及公共配置将归档到 {target}");
+                lines.Add("  · 校验归档后保留活动目录及历史组目录原件");
+                break;
             case SaveDisposition.Copy:
                 lines.Add($"  · 复制到 {target}");
                 lines.Add("  · 复制完成后删除 MK 托管存档目录");
@@ -169,7 +166,7 @@ public partial class DeleteInstanceDialog : DialogWindow
                 lines.Add($"  · 移动到 {target}");
                 break;
             default:
-                lines.Add("  · 保持原位，不处理 MK 托管存档目录");
+                lines.Add(_grouped ? "  · 活动组、历史组及公共配置全部保持原位" : "  · 存档及公共配置保持原位");
                 break;
         }
 
@@ -250,11 +247,4 @@ public partial class DeleteInstanceDialog : DialogWindow
         target.IsVisible = true;
     }
 
-    private static bool IsInside(string path, string parent)
-    {
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
-        var root = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar);
-        return full.Equals(root, StringComparison.OrdinalIgnoreCase)
-               || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-    }
 }

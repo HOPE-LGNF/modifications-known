@@ -1,5 +1,5 @@
-using System.Diagnostics;
-using ModificationsKnown.App.Services;
+using System.Security.Cryptography;
+using ModificationsKnown.Infrastructure.Saves;
 using ModificationsKnown.Core.Common;
 using ModificationsKnown.Core.Diagnostics;
 using ModificationsKnown.Core.Games;
@@ -18,7 +18,10 @@ public enum SaveDisposition
 public sealed record InstanceDeletionPlan(
     SaveDisposition Disposition,
     string? TargetDirectory,
-    bool DeleteInstanceFolder);
+    bool DeleteInstanceFolder)
+{
+    public bool? ReviewedWithGroups { get; init; }
+}
 
 public sealed record InstanceSaveFile(string RelativePath, long Length)
 {
@@ -49,10 +52,8 @@ public sealed record InstanceDeletionReport(IReadOnlyList<DeletionStepResult> St
 }
 
 /// <summary>
-/// Removes one MK instance: saves are archived (or left in place), then the
-/// alias/hidden record and per-instance metadata are removed, and only then is
-/// the optional game folder deleted. Archiving and folder deletion happen
-/// before any record is touched so a failure leaves the instance intact.
+/// Archives the working profile and its group store under the same operation lock.
+/// Requested filesystem operations finish before removing the instance record.
 /// </summary>
 public sealed class InstanceDeletionService
 {
@@ -62,6 +63,7 @@ public sealed class InstanceDeletionService
     private readonly IInstalledSourceStore _sources;
     private readonly SaveIsolationService _saveIsolation;
     private readonly IAppLogger? _logger;
+    private readonly SaveOperationGate _operationGate;
 
     public InstanceDeletionService(
         GameInstanceStore instances,
@@ -69,7 +71,8 @@ public sealed class InstanceDeletionService
         NexusManualMatchStore manualMatches,
         IInstalledSourceStore sources,
         SaveIsolationService saveIsolation,
-        IAppLogger? logger = null)
+        IAppLogger? logger = null,
+        SaveOperationGate? operationGate = null)
     {
         _instances = instances;
         _groups = groups;
@@ -77,6 +80,7 @@ public sealed class InstanceDeletionService
         _sources = sources;
         _saveIsolation = saveIsolation;
         _logger = logger;
+        _operationGate = operationGate ?? new SaveOperationGate();
     }
 
     public string GetProfileDirectory(GameInstallation installation) =>
@@ -85,24 +89,11 @@ public sealed class InstanceDeletionService
     public IReadOnlyList<InstanceSaveFile> ListSaves(GameInstallation installation)
     {
         var profile = GetProfileDirectory(installation);
-        if (!Directory.Exists(profile)) return [];
-
-        try
-        {
-            return Directory.EnumerateFiles(profile, "*", SearchOption.AllDirectories)
-                .Where(path => !string.Equals(
-                    Path.GetFileName(path), ".mk-save-profile", StringComparison.OrdinalIgnoreCase))
-                .Select(path => new InstanceSaveFile(
-                    Path.GetRelativePath(profile, path),
-                    new FileInfo(path).Length))
-                .OrderBy(file => file.RelativePath, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-        }
-        catch (Exception exception)
-        {
-            _logger?.Warn($"读取实例存档失败：{exception.Message}");
-            return [];
-        }
+        return ArchiveEntries(profile, HasGroupStorage(profile), includeMarker: false)
+            .Where(entry => entry.Source is FileInfo)
+            .Select(entry => new InstanceSaveFile(entry.Relative, ((FileInfo)entry.Source).Length))
+            .OrderBy(file => file.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     public string SuggestSaveTarget(GameInstallation installation)
@@ -115,128 +106,127 @@ public sealed class InstanceDeletionService
         return Path.Combine(documents, "ModificationsKnown Saves", $"{name}-{DateTime.Now:yyyyMMdd-HHmmss}");
     }
 
-    public static bool IsInstanceRunning(GameInstallation installation)
-    {
-        var root = Path.GetFullPath(installation.GameDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-        foreach (var process in Process.GetProcesses())
-        {
-            try
-            {
-                var path = process.MainModule?.FileName;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                if (IsUnder(path, root)) return true;
-            }
-            catch
-            {
-                // Access denied for other users' processes; skip them.
-            }
-            finally
-            {
-                process.Dispose();
-            }
-        }
-
-        return false;
-    }
+    public static bool IsInstanceRunning(GameInstallation installation) =>
+        GameProcessMonitor.IsAnyRunningNow([installation]);
 
     public async Task<InstanceDeletionReport> ExecuteAsync(
         GameInstallation installation,
         InstanceDeletionPlan plan,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<GameInstallation>? installations = null)
     {
         var steps = new List<DeletionStepResult>();
         var profile = GetProfileDirectory(installation);
         var folder = Path.GetFullPath(installation.GameDirectory);
 
-        if (IsInstanceRunning(installation))
-            return new InstanceDeletionReport(
-                [new DeletionStepResult("运行状态", false, "实例仍在运行，未执行任何删除。")],
-                Aborted: true);
+        using var operation = _operationGate.TryEnter();
+        if (operation is null)
+            return new([new("存档处理", false, "游戏正在启动或有存档操作进行中，请稍后重试。")], true);
 
-        // 1. Archive saves. A failure here aborts before any metadata changes.
-        if (plan.Disposition is SaveDisposition.Copy or SaveDisposition.Move)
+        // Any installation started outside MK can write through the shared live junction.
+        var runningCandidates = (installations ?? [installation]).Append(installation).Distinct().ToArray();
+        if (GameProcessMonitor.IsAnyRunningNow(runningCandidates))
+            return new([new("运行状态", false, "有游戏实例正在运行，请关闭游戏后重试。")], true);
+
+        IDisposable profileLock;
+        try { profileLock = SaveGroupStore.AcquireOperationLock(profile); }
+        catch (Exception exception) { return new([new("存档锁定", false, exception.Message)], true); }
+        using var locked = profileLock;
+
+        string? relocated = null;
+        var cleanupRelocated = false;
+        try
         {
-            if (string.IsNullOrWhiteSpace(plan.TargetDirectory))
+            var profileSource = new SaveProfileSource(_saveIsolation);
+            var live = profileSource.IsLive(profile) ?? throw new IOException("无法核对游戏的存档链接，请检查后重试。");
+            var grouped = HasGroupStorage(profile);
+            if (plan.ReviewedWithGroups is bool reviewed && reviewed != grouped)
+                throw new IOException("确认期间存档组布局发生变化，请重新打开删除窗口。");
+            ValidateLocations(profile, folder, plan);
+            if (plan.Disposition == SaveDisposition.Keep)
             {
-                return new InstanceDeletionReport(
-                    [new DeletionStepResult("存档处理", false, "未指定存档目标目录。")],
-                    Aborted: true);
+                // A retained save could link into the game folder selected for removal.
+                if (plan.DeleteInstanceFolder)
+                    foreach (var _ in ArchiveEntries(profile, grouped, includeMarker: true))
+                        cancellationToken.ThrowIfCancellationRequested();
+                steps.Add(new("存档保留", true, grouped
+                    ? $"活动组和公共配置保留在 {profile}，历史组保留在 {SaveGroupStore.GetStorageDirectory(profile)}。"
+                    : $"存档和公共配置保留在 {profile}。"));
+            }
+            else if (grouped || plan.Disposition == SaveDisposition.Copy)
+            {
+                var target = Path.GetFullPath(plan.TargetDirectory!);
+                Archive(profile, grouped, target, cancellationToken);
+                steps.Add(new("存档归档", true, grouped
+                    ? $"全部存档组和公共配置已校验并归档到 {target}，两个原目录均保留。"
+                    : $"存档和公共配置已校验并复制到 {target}。"));
+            }
+            else
+            {
+                // A same-volume move preserves the complete legacy directory, including read-only files.
+                foreach (var _ in ArchiveEntries(profile, grouped: false, includeMarker: true))
+                    cancellationToken.ThrowIfCancellationRequested();
             }
 
-            try
-            {
-                var target = Path.GetFullPath(plan.TargetDirectory);
-                if (IsUnder(target, profile) || IsUnder(profile, target))
-                    throw new InvalidOperationException("存档目标不能位于实例存档目录内，也不能是它的上级目录。");
+            if (GameProcessMonitor.IsAnyRunningNow(runningCandidates) || profileSource.IsLive(profile) != live)
+                throw new IOException("游戏已启动或存档链接已改变，请关闭游戏并重新确认。");
 
-                if (plan.Disposition == SaveDisposition.Copy)
+            if (!grouped && plan.Disposition != SaveDisposition.Keep)
+            {
+                var moving = plan.Disposition == SaveDisposition.Move;
+                var destination = moving ? Path.GetFullPath(plan.TargetDirectory!) :
+                    Path.Combine(Path.GetDirectoryName(profile)!, $".mk-remove-{Guid.NewGuid():N}");
+                if (live)
                 {
-                    CopySaves(profile, target);
-                    steps.Add(new DeletionStepResult("存档复制", true, $"已复制到 {target}"));
+                    Directory.Delete(_saveIsolation.GetLiveSaveDirectory(), recursive: false);
+                    steps.Add(new("移除存档链接", true, "下次启动时会重新连接当前版本。"));
                 }
-                else
+                if (SaveGroupPath.DirectoryPresent(profile))
                 {
-                    if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
-                        throw new IOException("目标目录已存在且不为空；请换一个目录。");
-                    if (Directory.Exists(profile))
+                    if (moving)
                     {
-                        if (Directory.Exists(target)) Directory.Delete(target, recursive: false);
-                        Directory.Move(profile, target);
+                        if (SaveGroupPath.DirectoryPresent(destination)) Directory.Delete(destination, recursive: false);
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     }
-                    else
+                    try { Directory.Move(profile, destination); }
+                    catch (IOException e) when (moving)
                     {
-                        Directory.CreateDirectory(target);
+                        throw new IOException($"移动失败，原目录保留。跨卷归档可选择“复制”。{e.Message}", e);
                     }
-
-                    steps.Add(new DeletionStepResult("存档移动", true, $"已移动到 {target}"));
+                    relocated = destination;
+                    cleanupRelocated = !moving;
                 }
+                else if (moving) Directory.CreateDirectory(destination);
+                if (moving) steps.Add(new("存档移动", true, $"存档和公共配置已移至 {destination}。"));
             }
-            catch (Exception exception)
+
+            if (plan.DeleteInstanceFolder)
             {
-                _logger?.Warn($"实例存档处理失败：{exception.Message}");
-                steps.Add(new DeletionStepResult("存档处理", false, exception.Message));
-                return new InstanceDeletionReport(steps, Aborted: true);
+                if (SaveGroupPath.DirectoryPresent(folder)) Directory.Delete(folder, recursive: true);
+                steps.Add(new("删除实例文件夹", true, folder));
             }
+            else steps.Add(new("实例文件夹", true, "保留原目录，仅从 MK 中移除记录。"));
         }
-        else
+        catch (Exception exception)
         {
-            steps.Add(new DeletionStepResult("存档处理", true, "保持原位，未改动存档目录。"));
-        }
-
-        // 2. Optional game folder. Also before records, so a locked folder keeps
-        // the instance usable instead of leaving a half-deleted record.
-        if (plan.DeleteInstanceFolder)
-        {
-            try
+            _logger?.Warn($"实例删除已中止：{exception.Message}");
+            steps.Add(new("实例删除", false, exception.Message));
+            if (relocated is not null)
             {
-                if (IsInstanceRunning(installation))
-                    throw new IOException("实例仍在运行。");
-
-                if (Directory.Exists(folder))
+                try
                 {
-                    Directory.Delete(folder, recursive: true);
-                    steps.Add(new DeletionStepResult("删除实例文件夹", true, folder));
+                    Directory.Move(relocated, profile);
+                    steps.Add(new("恢复存档原位", true, profile));
                 }
-                else
+                catch (Exception rollbackError)
                 {
-                    steps.Add(new DeletionStepResult("删除实例文件夹", true, "目录已不存在。"));
+                    steps.Add(new("恢复存档原位", false, $"原件保留在 {relocated}。{rollbackError.Message}"));
                 }
             }
-            catch (Exception exception)
-            {
-                _logger?.Warn($"删除实例文件夹失败：{exception.Message}");
-                steps.Add(new DeletionStepResult("删除实例文件夹", false, exception.Message));
-                return new InstanceDeletionReport(steps, Aborted: true);
-            }
-        }
-        else
-        {
-            steps.Add(new DeletionStepResult("实例文件夹", true, "保留原目录，仅从 MK 中移除记录。"));
+            return new(steps, true);
         }
 
-        // 3. Metadata. Each is independent; failures are reported, not hidden.
+        // Change metadata once the save data is safe and game-folder removal has succeeded.
         try
         {
             _instances.RemoveAlias(folder);
@@ -277,98 +267,107 @@ public sealed class InstanceDeletionService
             steps.Add(new DeletionStepResult("移除安装来源记录", false, exception.Message));
         }
 
-        // 4. Managed save profile, unless the user chose to keep it in place.
-        if (plan.Disposition != SaveDisposition.Keep)
+        if (cleanupRelocated && relocated is not null)
         {
-            DetachLiveJunction(profile, steps);
-
             try
             {
-                if (Directory.Exists(profile))
-                {
-                    Directory.Delete(profile, recursive: true);
-                    steps.Add(new DeletionStepResult("删除托管存档目录", true, profile));
-                }
-                else
-                {
-                    steps.Add(new DeletionStepResult("删除托管存档目录", true, "目录已不存在。"));
-                }
+                if (SaveGroupPath.DirectoryPresent(relocated)) Directory.Delete(relocated, recursive: true);
             }
             catch (Exception exception)
             {
-                steps.Add(new DeletionStepResult("删除托管存档目录", false, exception.Message));
+                steps.Add(new("清理已归档的原件", false, $"备份已完成，剩余原件位于 {relocated}。{exception.Message}"));
             }
         }
-
         return new InstanceDeletionReport(steps, Aborted: false);
     }
 
-    /// <summary>
-    /// If the game's live save directory is a junction into the profile we are
-    /// about to delete, remove the link first so the game never writes through
-    /// a dangling junction. The next MK launch recreates it for the new
-    /// selection.
-    /// </summary>
-    private void DetachLiveJunction(string profile, ICollection<DeletionStepResult> steps)
-    {
-        if (!OperatingSystem.IsWindows()) return;
+    internal static bool HasGroupStorage(string profile) => SaveGroupPath.DirectoryPresent(SaveGroupStore.GetStorageDirectory(profile));
 
-        var live = _saveIsolation.GetLiveSaveDirectory();
+    internal static void ValidateLocations(string profile, string game, InstanceDeletionPlan plan)
+    {
+        var profilesRoot = Path.GetDirectoryName(profile)!;
+        if (plan.DeleteInstanceFolder)
+        {
+            SaveGroupPath.Inspect(game);
+            if (Overlap(game, profilesRoot)) throw new IOException("游戏目录与托管存档目录重叠，不能同时删除文件夹。");
+        }
+        if (plan.Disposition == SaveDisposition.Keep) return;
+        if (string.IsNullOrWhiteSpace(plan.TargetDirectory)) throw new IOException("请选择存档目标目录。");
+        var target = Path.GetFullPath(plan.TargetDirectory);
+        if (Overlap(target, profilesRoot)) throw new IOException("请选择托管存档目录及其上级目录以外的位置。");
+        if (plan.DeleteInstanceFolder && Overlap(target, game)) throw new IOException("备份目标与待删除的游戏目录重叠。");
+        if (SaveGroupPath.DirectoryPresent(target) && Directory.EnumerateFileSystemEntries(target).Any())
+            throw new IOException("目标目录已存在且不为空，请选择其他空目录。");
+    }
+
+    private static bool Overlap(string left, string right) =>
+        PathSafety.IsWithinDirectory(left, right) || PathSafety.IsWithinDirectory(right, left);
+
+    private static IEnumerable<(FileSystemInfo Source, string Relative)> ArchiveEntries(string profile, bool grouped, bool includeMarker)
+    {
+        var roots = grouped ? new[] { profile, SaveGroupStore.GetStorageDirectory(profile) } : [profile];
+        var relativeRoot = grouped ? Path.GetDirectoryName(profile)! : profile;
+        foreach (var root in roots)
+        {
+            if (!SaveGroupPath.DirectoryPresent(root))
+            {
+                if (root != profile) throw new IOException("历史组目录已改变，请重新检查存档。");
+                continue;
+            }
+            var pending = new Stack<FileSystemInfo>();
+            pending.Push(new DirectoryInfo(root));
+            while (pending.TryPop(out var item))
+            {
+                SaveGroupPath.Inspect(item.FullName);
+                if (!includeMarker && item is FileInfo && item.FullName == Path.Combine(profile, ".mk-save-profile")) continue;
+                yield return (item, Path.GetRelativePath(relativeRoot, item.FullName));
+                if (item is DirectoryInfo directory)
+                    foreach (var child in directory.EnumerateFileSystemInfos()) pending.Push(child);
+            }
+        }
+    }
+
+    private static void Archive(string profile, bool grouped, string target, CancellationToken cancellationToken)
+    {
+        var staging = Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(target))!, $".mk-archive-{Guid.NewGuid():N}.partial");
+        var includeMarker = grouped;
+        var copied = new HashSet<string>(StringComparer.Ordinal);
+        Directory.CreateDirectory(staging);
         try
         {
-            if (!Directory.Exists(live)) return;
-            var info = new DirectoryInfo(live);
-            if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+            foreach (var (source, relative) in ArchiveEntries(profile, grouped, includeMarker))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var destination = Path.Combine(staging, relative);
+                SaveGroupPath.Inspect(destination);
+                if (source is DirectoryInfo) Directory.CreateDirectory(destination);
+                else File.Copy(source.FullName, destination, overwrite: false);
+                copied.Add(relative);
+            }
+            foreach (var (source, relative) in ArchiveEntries(profile, grouped, includeMarker))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!copied.Remove(relative)) throw new IOException("归档期间存档清单发生变化，请重试。");
+                var destination = Path.Combine(staging, relative);
+                if (source is DirectoryInfo)
+                {
+                    if (!SaveGroupPath.DirectoryPresent(destination)) throw new IOException($"目录校验失败：{relative}");
+                    continue;
+                }
+                SaveGroupPath.Inspect(destination);
+                using var original = File.OpenRead(source.FullName);
+                using var copy = File.OpenRead(destination);
+                if (!SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(copy)))
+                    throw new IOException($"存档校验失败：{relative}");
+            }
 
-            var target = info.LinkTarget;
-            if (string.IsNullOrWhiteSpace(target)) return;
-            if (!PathEquals(Path.GetFullPath(target), profile)) return;
-
-            Directory.Delete(live, recursive: false);
-            steps.Add(new DeletionStepResult("移除存档链接", true, "游戏存档链接已断开，下次启动时会重新指向当前版本。"));
+            if (copied.Count > 0) throw new IOException("归档期间存档清单发生变化，请重试。");
+            if (SaveGroupPath.DirectoryPresent(target)) Directory.Delete(target, recursive: false);
+            Directory.Move(staging, target);
         }
-        catch (Exception exception)
+        finally
         {
-            steps.Add(new DeletionStepResult("移除存档链接", false, exception.Message));
+            if (SaveGroupPath.DirectoryPresent(staging)) Directory.Delete(staging, recursive: true);
         }
-    }
-
-    private static bool PathEquals(string left, string right) =>
-        string.Equals(
-            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar),
-            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar),
-            StringComparison.OrdinalIgnoreCase);
-
-    private static void CopySaves(string profile, string target)
-    {
-        if (!Directory.Exists(profile))
-        {
-            Directory.CreateDirectory(target);
-            return;
-        }
-
-        Directory.CreateDirectory(target);
-        foreach (var directory in Directory.EnumerateDirectories(profile, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(profile, directory);
-            Directory.CreateDirectory(Path.Combine(target, relative));
-        }
-
-        foreach (var file in Directory.EnumerateFiles(profile, "*", SearchOption.AllDirectories))
-        {
-            if (string.Equals(Path.GetFileName(file), ".mk-save-profile", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var relative = Path.GetRelativePath(profile, file);
-            File.Copy(file, Path.Combine(target, relative), overwrite: false);
-        }
-    }
-
-    private static bool IsUnder(string path, string root)
-    {
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var rootFull = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return full.Equals(rootFull, StringComparison.OrdinalIgnoreCase)
-               || full.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 }

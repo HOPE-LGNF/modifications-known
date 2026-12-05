@@ -2,112 +2,135 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:privacy="using:ModificationsKnown.App.Presentation"
              x:Class="ModificationsKnown.App.Views.SavesView">
-    <Grid RowDefinitions="Auto,*" RowSpacing="12">
-        <Grid ColumnDefinitions="*,Auto">
+    <UserControl.Styles>
+        <Style Selector="Border.tag">
+            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.tag TextBlock">
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="Border.tag.current">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.tag.current TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.save-card">
+            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="11,9" />
+            <Setter Property="Margin" Value="0,5,0,0" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="3">
                 <TextBlock Text="存档管理" Classes="h2" />
-                <TextBlock Text="每个版本都有独立的托管存档目录；正式版与试玩版不会串档。备份会把文件复制到你选择的目录。"
-                           Classes="muted"
-                           FontSize="12"
-                           TextWrapping="Wrap" />
+                <TextBlock Text="顶栏选中的实例显示在最前。游戏存档链接在启动时连接到对应实例。"
+                           Classes="muted" FontSize="12" TextWrapping="Wrap" />
             </StackPanel>
-            <Button Grid.Column="1"
-                    Classes="Primary"
-                    Content="刷新"
-                    Command="{Binding RefreshCommand}" />
+            <Button Grid.Column="1" Classes="Primary" Content="刷新" Command="{Binding RefreshCommand}" />
         </Grid>
-
-        <Grid Grid.Row="1">
-            <TextBlock Text="{privacy:PrivateText EmptyMessage}"
-                       Classes="muted"
-                       TextWrapping="Wrap"
-                       IsVisible="{Binding EmptyMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ProgressBar Grid.Row="1" Height="3" IsIndeterminate="True" IsVisible="{Binding IsRefreshing}" />
+        <ScrollViewer x:Name="InstancesScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock Text="{privacy:PrivateText EmptyMessage}" Classes="muted" TextWrapping="Wrap"
+                           IsVisible="{Binding EmptyMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                 <ItemsControl ItemsSource="{Binding Instances}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Classes="card" Margin="0,0,0,10" Padding="16">
-                                <StackPanel Spacing="10">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock Text="{privacy:PrivateText Name}"
-                                                       FontSize="15"
-                                                       FontWeight="SemiBold"
-                                                       VerticalAlignment="Center" />
-                                            <Border Background="{DynamicResource AccentSoftBrush}"
-                                                    CornerRadius="5"
-                                                    Padding="7,2"
-                                                    VerticalAlignment="Center"
-                                                    IsVisible="{Binding IsLive}">
-                                                <TextBlock Text="当前存档"
-                                                           FontSize="10"
-                                                           VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource AccentBrush}" />
-                                            </Border>
-                                            <Border Background="{DynamicResource WarningBrush}"
-                                                    CornerRadius="5"
-                                                    Padding="7,2"
-                                                    VerticalAlignment="Center"
-                                                    IsVisible="{Binding IsRunning}">
-                                                <TextBlock Text="游戏运行中"
-                                                           FontSize="10"
-                                                           VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource AccentContrastBrush}" />
-                                            </Border>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                            <Button Classes="Ghost" Content="打开目录" Command="{Binding OpenCommand}" />
-                                            <Button Classes="Ghost" Content="备份…" Command="{Binding BackupCommand}" />
-                                            <Button Classes="Danger"
-                                                    Content="删除存档"
-                                                    IsEnabled="{Binding CanDelete}"
-                                                    Command="{Binding DeleteCommand}" />
-                                        </StackPanel>
-                                    </Grid>
-
-                                    <TextBlock Text="{privacy:PrivateText ProfilePath}"
-                                               Classes="mono"
-                                               FontSize="10"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"
-                                               TextTrimming="CharacterEllipsis" />
-
+                            <Border Classes="card" Padding="16" Margin="0,0,0,10">
+                                <StackPanel Spacing="8">
+                                    <WrapPanel>
+                                        <TextBlock Text="{privacy:PrivateText Name}" Margin="0,0,8,0" FontSize="15"
+                                                   FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Border Classes="tag current" Margin="0,0,6,0" IsVisible="{Binding IsCurrent}"
+                                                ToolTip.Tip="顶栏当前选中的实例">
+                                            <TextBlock Text="当前存档" />
+                                        </Border>
+                                        <Border Classes="tag" Margin="0,0,6,0" IsVisible="{Binding IsLive}">
+                                            <TextBlock Text="游戏存档链接" />
+                                        </Border>
+                                        <Border Classes="tag" Margin="0,0,6,0" IsVisible="{Binding IsLiveUnknown}">
+                                            <TextBlock Text="游戏链接状态未知" />
+                                        </Border>
+                                        <Border Classes="tag" IsVisible="{Binding IsRunning}">
+                                            <TextBlock Text="游戏运行中" />
+                                        </Border>
+                                    </WrapPanel>
                                     <TextBlock Text="{Binding Edition}" Classes="caption" />
-                                    <TextBlock Text="{privacy:PrivateText Notice}" Classes="caption" TextWrapping="Wrap"
+                                    <TextBlock Text="{privacy:PrivateText ProfilePath}" Classes="mono" FontSize="11"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{privacy:PrivateText Notice}" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource WarningBrush}"
                                                IsVisible="{Binding Notice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
-                                        <TextBlock Text="{Binding FileCountLabel}" Classes="caption" />
-                                        <TextBlock Grid.Column="2"
-                                                   Text="{Binding UpdatedLabel, StringFormat='最后更新 {0}'}"
-                                                   Classes="caption" />
-                                    </Grid>
-
-                                    <ItemsControl ItemsSource="{Binding Files}" IsVisible="{Binding !IsEmpty}">
+                                    <Button Content="恢复未完成的切换" Command="{Binding RecoverCommand}"
+                                            IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" IsVisible="{Binding NeedsRecovery}" />
+                                    <WrapPanel IsVisible="{Binding HasGroups}">
+                                        <Button Content="新建组…" Command="{Binding CreateCommand}" Margin="0,0,6,4"
+                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                        <Button Classes="Ghost" Content="归档并新建…" Command="{Binding ArchiveCommand}" Margin="0,0,6,4"
+                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" ToolTip.Tip="切换到新的空组，旧组可随时切回" />
+                                        <Button Classes="Ghost" Content="打开目录" Command="{Binding OpenCommand}" Margin="0,0,6,4" />
+                                        <Button Classes="Ghost" Content="备份工作目录…" Command="{Binding BackupCommand}" Margin="0,0,0,4"
+                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" ToolTip.Tip="备份当前组与实例公共配置" />
+                                    </WrapPanel>
+                                    <ItemsControl ItemsSource="{Binding Groups}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
-                                                <StackPanel Spacing="2" Margin="0,4">
-                                                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-                                                        <TextBlock Text="{privacy:PrivateText RelativePath, SavePath=True}" Classes="mono" FontSize="11" TextWrapping="Wrap" />
-                                                        <TextBlock Grid.Column="1" Text="{Binding UpdatedLabel}" Classes="caption" />
-                                                        <TextBlock Grid.Column="2" Text="{Binding SizeLabel}" Classes="caption" />
-                                                    </Grid>
-                                                    <TextBlock Text="{Binding Format}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
-                                                               IsVisible="{Binding Format, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                    <TextBlock Text="{Binding Detail}" Classes="caption" TextWrapping="Wrap"
-                                                               IsVisible="{Binding Detail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                </StackPanel>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,5">
+                                                    <StackPanel Spacing="3">
+                                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                                            <TextBlock Text="{privacy:PrivateText Name}" FontSize="13" FontWeight="SemiBold"
+                                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                            <Border Grid.Column="1" Classes="tag current" IsVisible="{Binding IsActive}">
+                                                                <TextBlock Text="当前组" />
+                                                            </Border>
+                                                            <TextBlock Grid.Column="2" Classes="caption" Text="{Binding CountLabel}"
+                                                                       VerticalAlignment="Center" IsVisible="{Binding IsActive}" />
+                                                            <Button Grid.Column="2" Content="切换到此组" Padding="10,4" FontSize="12" Classes="Ghost"
+                                                                    Command="{Binding SwitchCommand}" IsVisible="{Binding !IsActive}"
+                                                                    IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                        </Grid>
+                                                        <ItemsControl ItemsSource="{Binding Files}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Border Classes="save-card">
+                                                                        <StackPanel Spacing="4">
+                                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                                                <TextBlock Text="{Binding Format}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                                                <TextBlock Grid.Column="1" Text="{Binding SizeLabel}" Classes="caption" FontSize="11" />
+                                                                            </Grid>
+                                                                            <TextBlock Text="{privacy:PrivateText Detail}" FontSize="12" TextWrapping="Wrap"
+                                                                                       IsVisible="{Binding Detail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                                                <TextBlock Text="{privacy:PrivateText RelativePath, SavePath=True}" Classes="mono" FontSize="11"
+                                                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                                                <TextBlock Grid.Column="1" Text="{Binding UpdatedLabel}" Classes="caption" FontSize="11" />
+                                                                            </Grid>
+                                                                        </StackPanel>
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <TextBlock Text="此组暂无存档。" IsVisible="{Binding IsEmpty}" Classes="caption" />
+                                                    </StackPanel>
+                                                </Border>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                    <TextBlock Text="还没有存档文件。首次从 MK 启动游戏后会出现。"
-                                               Classes="caption"
-                                               IsVisible="{Binding IsEmpty}" />
                                 </StackPanel>
                             </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </ScrollViewer>
-        </Grid>
+            </StackPanel>
+        </ScrollViewer>
     </Grid>
 </UserControl>

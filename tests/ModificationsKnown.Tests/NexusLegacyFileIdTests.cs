@@ -54,6 +54,17 @@ public sealed class NexusLegacyFileIdTests
         Assert.Equal(905, id);
     }
 
+    [Fact]
+    public async Task Archived_file_with_current_mod_version_cannot_shadow_the_selected_upload()
+    {
+        using var http = new HttpClient(new StubHandler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"files":[{"file_id":3685,"name":"Together","version":"5.5.5","mod_version":"5.5.6"},{"file_id":4000,"name":"Together","version":"5.5.6"}]}""")
+        }));
+        using var client = new NexusModsClient(() => "fixture", null, http);
+        Assert.Equal(4000, await client.GetLegacyFileIdAsync("scavprototype", "67", "Together", "5.5.6", null));
+    }
+
     private sealed class StubHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;

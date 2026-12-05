@@ -93,6 +93,11 @@ public sealed class UserNameRedactor
 
     private string Format(string text, bool pathsOnly)
     {
+        // Most captions and mod summaries have neither a path nor a labelled user.
+        // Avoid constructing and sorting match collections for those unchanged strings.
+        if (text.AsSpan().IndexOfAny('/', '\\') < 0 && (pathsOnly || _userToken?.IsMatch(text) != true))
+            return text;
+
         StringBuilder? result = null;
         var position = 0;
         foreach (var span in Identities(text, pathsOnly))

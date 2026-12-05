@@ -33,7 +33,8 @@ public sealed class PackageUpdateService
         PackageSource source,
         bool keepBackup,
         IProgress<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? previousReleaseVersion = null)
     {
         var pluginsRoot = Path.GetFullPath(installation.PluginsDirectory)
             .TrimEnd(Path.DirectorySeparatorChar);
@@ -99,7 +100,7 @@ public sealed class PackageUpdateService
                 || string.Equals(mod.DirectoryPath, targetPath, StringComparison.OrdinalIgnoreCase));
             var versionUpdated = VersionText.IsNewer(
                 installedPackage?.UpdateVersion,
-                target.UpdateVersion);
+                previousReleaseVersion ?? target.UpdateVersion);
             if (!wasEnabled) DisablePackage(targetPath);
             TryDelete(staged);
             _logger?.Info($"Updated package {target.PackageId}; backup={backupPath ?? "none"}");
@@ -108,8 +109,8 @@ public sealed class PackageUpdateService
                 return new PackageUpdateResult(
                     true,
                     contentChanged
-                        ? $"「{target.Name}」文件已替换，但版本记录仍为 {installedPackage?.UpdateVersion ?? "未知"}（目标 {VersionText.Label(target.Version)}）；请确认下载的是最新文件。"
-                        : $"「{target.Name}」归档内容与旧版相同，已记录新版本 {VersionText.Label(target.UpdateVersion)}；可更新标记将清除。",
+                        ? $"「{target.Name}」文件已替换，但版本记录仍为 {installedPackage?.UpdateVersion ?? "未知"}（目标 {VersionText.Label(source.Version)}）；请确认下载的是最新文件。"
+                        : $"「{target.Name}」归档内容与旧版相同，已记录新版本 {VersionText.Label(installedPackage?.UpdateVersion)}；可更新标记将清除。",
                     backupPath,
                     Warning: true);
             }
@@ -119,10 +120,10 @@ public sealed class PackageUpdateService
                 backupPath is null
                     ? (contentChanged
                         ? $"已更新「{target.Name}」。"
-                        : $"已记录「{target.Name}」新版本 {VersionText.Label(target.UpdateVersion)}（归档内容相同）。")
+                        : $"已记录「{target.Name}」新版本 {VersionText.Label(installedPackage?.UpdateVersion)}（归档内容相同）。")
                     : (contentChanged
                         ? $"已更新「{target.Name}」；旧版本备份在 {backupPath}。"
-                        : $"已记录「{target.Name}」新版本 {VersionText.Label(target.UpdateVersion)}（归档内容相同）；旧版本备份在 {backupPath}。"),
+                        : $"已记录「{target.Name}」新版本 {VersionText.Label(installedPackage?.UpdateVersion)}（归档内容相同）；旧版本备份在 {backupPath}。"),
                 backupPath);
         }
         catch (Exception exception)

@@ -43,7 +43,7 @@ public partial class SettingsView : UserControl
 
     private void ApplyFocus()
     {
-        if (_viewModel is null) return;
+        if (_viewModel is null || !IsEffectivelyVisible || VisualRoot is null) return;
 
         switch (_viewModel.RequestedFocus)
         {

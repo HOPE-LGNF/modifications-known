@@ -126,6 +126,7 @@
                             Margin="0,0,8,0"
                             VerticalAlignment="Center">
                     <ComboBox Classes="instance-pill"
+                              IsEnabled="{Binding !IsLaunching}"
                               Width="240"
                               VerticalAlignment="Center"
                               ItemsSource="{Binding Game.Installations}"
@@ -192,9 +193,7 @@
             </Grid>
         </Grid>
 
-        <ContentControl Grid.Row="1"
-                        Content="{Binding CurrentPage}"
-                        Margin="24,20" />
+        <views:TabPageHost Name="PageHost" Grid.Row="1" Margin="24,20" />
 
         <Border Grid.Row="2"
                 Padding="24,8"

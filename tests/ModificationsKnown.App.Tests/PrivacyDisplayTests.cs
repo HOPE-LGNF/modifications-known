@@ -82,7 +82,8 @@ public sealed class PrivacyDisplayTests
         var files = new[] { "mp_save/NAME_Alice/save.sv", @"slot_1.mp\STEAM_123\save.sv",
             "mp_debug_save/map/NAME_Bob/save.sv", "mods/NAME_Alice/save.sv", "mp_save/NAME_notes.txt" }
             .Select(path => new { RelativePath = path }).ToArray();
-        var view = new SavesView { DataContext = new { Instances = new[] { new { IsEmpty = false, Files = files } } } };
+        var groups = new[] { new { Name = "默认组", IsActive = true, Files = files } };
+        var view = new SavesView { DataContext = new { Instances = new[] { new { Groups = groups } } } };
         var window = HeadlessWindowHost.Show(view);
         try
         {
@@ -95,6 +96,9 @@ public sealed class PrivacyDisplayTests
             Assert.Contains("mods/NAME_Alice/save.sv", texts);
             Assert.Contains("mp_save/NAME_notes.txt", texts);
             Assert.Equal("mp_save/NAME_Alice/save.sv", files[0].RelativePath);
+            PrivacyDisplay.Current.HideUserName = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == files[0].RelativePath);
         }
         finally
         {

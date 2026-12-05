@@ -361,15 +361,9 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             // /v1/.../files.json returns an object with a "files" array, not a
             // bare array. Accept both shapes so older fixtures/clients keep
             // working.
-            var envelope = JsonSerializer.Deserialize<LegacyFilesResponse>(body, JsonOptions);
-            if (envelope?.Files is { Count: > 0 })
-            {
-                files = envelope.Files;
-            }
-            else
-            {
-                files = JsonSerializer.Deserialize<List<LegacyFileDto>>(body, JsonOptions) ?? [];
-            }
+            files = body.TrimStart().StartsWith('[')
+                ? JsonSerializer.Deserialize<List<LegacyFileDto>>(body, JsonOptions) ?? []
+                : JsonSerializer.Deserialize<LegacyFilesResponse>(body, JsonOptions)?.Files ?? [];
         }
         catch (JsonException)
         {
@@ -387,41 +381,35 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
 
         var wantedName = Normalize(name);
         var wantedVersion = NormalizeVersion(version);
-        var candidates = files
-            .Where(file => Normalize(file.Name) == wantedName)
-            .ToList();
-
-        var exact = candidates.FirstOrDefault(file =>
-            NormalizeVersion(file.Version) == wantedVersion
-            || NormalizeVersion(file.ModVersion) == wantedVersion);
-        if (exact is not null) return exact.FileId;
-
+        var candidates = files.Where(file => file.FileId > 0 && (wantedVersion.Length == 0 ||
+            NormalizeVersion(NexusVersionText.ResolveLegacyFile(modId, file.Version, file.FileName, file.Name)) == wantedVersion)).ToList();
+        var named = candidates.Where(file => wantedName.Length > 0 &&
+            (Normalize(file.Name) == wantedName || Normalize(file.FileName) == wantedName)).ToList();
+        if (named.Count > 0) candidates = named;
         if (uploadedAt is { } uploaded)
         {
-            var target = uploaded.ToUnixTimeSeconds();
-            var nearest = files
-                .Select(file => new
-                {
-                    File = file,
-                    Distance = Math.Abs(file.UploadedTimestamp - target)
-                })
-                .Where(entry => entry.Distance <= 300)
-                .OrderBy(entry => entry.Distance)
-                .ThenByDescending(entry => entry.File.IsPrimary)
-                .FirstOrDefault();
-            if (nearest is not null) return nearest.File.FileId;
+            var timed = candidates.Where(file => file.UploadedTimestamp == uploaded.ToUnixTimeSeconds()).ToList();
+            if (timed.Count > 0) candidates = timed;
         }
+        return candidates.Count == 1 ? candidates[0].FileId : null;
+    }
 
-        var byVersion = files.FirstOrDefault(file =>
-            NormalizeVersion(file.Version) == wantedVersion
-            || NormalizeVersion(file.ModVersion) == wantedVersion);
-        if (byVersion is not null) return byVersion.FileId;
-
-        // Last resort for single-file mods or a unique primary file. Never
-        // guess when several files are equally plausible.
-        if (files.Count == 1) return files[0].FileId;
-        var primaries = files.Where(file => file.IsPrimary).ToList();
-        return primaries.Count == 1 ? primaries[0].FileId : null;
+    public async Task<string?> GetLegacyFileVersionAsync(string gameDomain, string modId, long fileId,
+        CancellationToken cancellationToken = default)
+    {
+        var url = $"{LegacyBaseAddress}games/{Uri.EscapeDataString(gameDomain)}/mods/{Uri.EscapeDataString(modId)}/files/{fileId}.json";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var key = _apiKeyProvider();
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        request.Headers.TryAddWithoutValidation("apikey", key.Trim());
+        using var response = await SendRequestAsync(request, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode) throw CreateException(response, body, true);
+        var file = JsonSerializer.Deserialize<LegacyFileDto>(body, JsonOptions);
+        return file?.FileId == fileId
+            ? NexusVersionText.ResolveLegacyFile(modId, file.Version, file.FileName, file.Name)
+            : null;
     }
 
     private sealed class LegacyFilesResponse
@@ -440,6 +428,9 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
 
         [JsonPropertyName("version")]
         public string? Version { get; init; }
+
+        [JsonPropertyName("file_name")]
+        public string? FileName { get; init; }
 
         [JsonPropertyName("mod_version")]
         public string? ModVersion { get; init; }

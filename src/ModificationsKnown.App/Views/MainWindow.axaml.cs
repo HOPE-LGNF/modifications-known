@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -12,6 +13,7 @@ namespace ModificationsKnown.App.Views;
 
 public partial class MainWindow : Window
 {
+    private ShellViewModel? _shell;
     private bool _tabsPressed;
     private bool _tabsCaptured;
     private Point _tabsStart;
@@ -21,6 +23,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DataContextChanged += (_, _) => BindShell(DataContext as ShellViewModel);
+        Closed += (_, _) => BindShell(null);
+        PageHost.PagePresented += page => _ = _shell?.ActivatePresentedPageAsync(page);
 
         try
         {
@@ -41,6 +46,22 @@ public partial class MainWindow : Window
         TitleTabsScroll.AddHandler(PointerPressedEvent, OnTabsPointerPressed, RoutingStrategies.Tunnel, true);
         TitleTabsScroll.AddHandler(PointerMovedEvent, OnTabsPointerMoved, RoutingStrategies.Tunnel, true);
         TitleTabsScroll.AddHandler(PointerReleasedEvent, OnTabsPointerReleased, RoutingStrategies.Tunnel, true);
+    }
+
+    private void BindShell(ShellViewModel? shell)
+    {
+        if (_shell is not null) _shell.PropertyChanged -= OnShellPropertyChanged;
+        PageHost.Reset();
+        _shell = shell;
+        if (_shell is null) return;
+        _shell.PropertyChanged += OnShellPropertyChanged;
+        if (_shell.CurrentPage is { } page) PageHost.ShowPage(page);
+    }
+
+    private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(ShellViewModel.CurrentPage) && _shell?.CurrentPage is { } page)
+            PageHost.ShowPage(page);
     }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)

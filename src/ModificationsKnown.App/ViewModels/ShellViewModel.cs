@@ -25,9 +25,11 @@ public partial class ShellViewModel : ObservableObject, IAppShell
     private readonly IGameLauncher _launcher;
     private readonly IUserDialogService _dialogs;
     private readonly SaveIsolationService _saveIsolation;
+    private readonly SaveOperationGate _saveOperations = new();
     private readonly ActivityLogService _activity;
     private readonly GameProcessMonitor _processMonitor;
     private readonly Dictionary<string, object> _pages;
+    private CancellationTokenSource? _pageActivation;
     private bool _initialized;
 
     [ObservableProperty]
@@ -161,13 +163,14 @@ public partial class ShellViewModel : ObservableObject, IAppShell
             manualMatches,
             sources,
             _saveIsolation,
-            logger);
+            logger,
+            _saveOperations);
         _pages = new Dictionary<string, object>
         {
             ["home"] = new HomeViewModel(this, locator, modManager, launcher, settings, nexus, _activity, _saveIsolation, _processMonitor, nxmRegistrar, dialogs),
             ["discover"] = new DiscoverViewModel(this, nexus, settings, downloader, operations, thumbnails, sources, nxmRegistrar, dialogs, updates, updateResolver, logger),
             ["installed"] = new InstalledViewModel(this, operations, dialogs, settings, nexusMatch, sources, filePicker, manualMatches, modGroups, nexus, thumbnails, _processMonitor, downloader, updates, updateResolver, nxmRegistrar, logger),
-            ["saves"] = new SavesViewModel(this, _saveIsolation, dialogs, filePicker, logger, _processMonitor),
+            ["saves"] = new SavesViewModel(this, _saveIsolation, dialogs, filePicker, logger, _processMonitor, _saveOperations),
             ["appearance"] = new LauncherSkinViewModel(this, settings, filePicker, logger),
             ["gameskin"] = new GameSkinViewModel(),
             ["settings"] = new SettingsViewModel(this, settings, locator, nexus, filePicker, logger, nxmRegistrar, dialogs, instanceStore, deletion, _processMonitor)
@@ -194,7 +197,11 @@ public partial class ShellViewModel : ObservableObject, IAppShell
 
     public GameProcessMonitor ProcessMonitor => _processMonitor;
 
-    public void Shutdown() => _processMonitor.Dispose();
+    public void Shutdown()
+    {
+        EndPageActivation();
+        _processMonitor.Dispose();
+    }
 
     public IReadOnlyList<NavigationItem> NavigationItems { get; }
 
@@ -266,7 +273,6 @@ public partial class ShellViewModel : ObservableObject, IAppShell
         ThemeService.Apply(Settings.Current.ThemePreset);
         ReportProgress("正在加载版本列表…");
         await LoadInstancesAsync(rediscover: false);
-        await ActivateCurrentPageAsync();
     }
 
     /// <summary>Transient progress: status bar only. Progress must never be
@@ -407,11 +413,9 @@ public partial class ShellViewModel : ObservableObject, IAppShell
     }
 
     [RelayCommand]
-    private async Task NavigateAsync(NavigationItem? item)
+    private void Navigate(NavigationItem? item)
     {
-        if (item is null || !item.IsEnabled) return;
-        SelectedNavigation = item;
-        await ActivateCurrentPageAsync();
+        if (item?.IsEnabled == true) SelectedNavigation = item;
     }
 
     [RelayCommand]
@@ -462,10 +466,30 @@ public partial class ShellViewModel : ObservableObject, IAppShell
             return;
         }
 
+        using var lease = _saveOperations.TryEnter();
+        if (lease is null)
+        {
+            SetStatus("正在处理存档，请在操作完成后启动游戏。", StatusKind.Warning);
+            return;
+        }
+
         IsLaunching = true;
         try
         {
-            var saveIsolation = await _saveIsolation.PrepareAsync(installation);
+            var otherInstances = Game.Installations.Where(other => !string.Equals(other.GameDirectory,
+                installation.GameDirectory, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (await Task.Run(() => GameProcessMonitor.IsAnyRunningNow(otherInstances)))
+            {
+                SetStatus("另一个游戏实例仍在运行。请先关闭它，再切换游戏使用的存档目录。", StatusKind.Warning);
+                return;
+            }
+            var alreadyRunning = await Task.Run(() => _processMonitor.IsRunningNow(installation));
+            if (alreadyRunning && Settings.Current.PreventMultipleInstances)
+            {
+                SetStatus("该实例已经运行。请先关闭游戏。", StatusKind.Warning);
+                return;
+            }
+            var saveIsolation = await _saveIsolation.PrepareAsync(installation, alreadyRunning: alreadyRunning);
             if (!saveIsolation.Success)
             {
                 SetStatus(saveIsolation.Message, StatusKind.Error);
@@ -547,24 +571,33 @@ public partial class ShellViewModel : ObservableObject, IAppShell
     partial void OnSelectedNavigationChanged(NavigationItem? value)
     {
         if (value is null) return;
+        EndPageActivation();
+        if (CurrentPage is SettingsViewModel settings) settings.ClearFocusRequest();
         CurrentPage = _pages.GetValueOrDefault(value.Key);
         OnPropertyChanged(nameof(IsGameSkinOverlayVisible));
-        _ = ActivateCurrentPageAsync();
     }
 
-    private async Task ActivateCurrentPageAsync()
+    internal async Task ActivatePresentedPageAsync(object model)
     {
-        if (CurrentPage is IAsyncPage page)
+        if (!ReferenceEquals(CurrentPage, model) || model is not IAsyncPage page || _pageActivation is not null) return;
+        var activation = new CancellationTokenSource();
+        _pageActivation = activation;
+        try
         {
-            try
-            {
-                await page.OnActivatedAsync();
-            }
-            catch (Exception exception)
-            {
-                _logger.Error("页面初始化失败", exception);
-                SetStatus($"页面初始化失败：{exception.Message}", StatusKind.Error);
-            }
+            await page.OnActivatedAsync(activation.Token);
         }
+        catch (Exception) when (activation.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            _logger.Error("页面初始化失败", exception);
+            SetStatus($"页面初始化失败：{exception.Message}", StatusKind.Error);
+        }
+    }
+
+    private void EndPageActivation()
+    {
+        _pageActivation?.Cancel();
+        _pageActivation?.Dispose();
+        _pageActivation = null;
     }
 }

@@ -21,7 +21,12 @@ namespace ModificationsKnown.App.ViewModels;
 
 public partial class InstalledViewModel
 {
-    private sealed record CheckedUpdate(string? LocalId, string? InstalledVersion, string Domain, NexusMatch Match, LatestFile Latest);
+    private sealed record CheckedUpdate(string? LocalId, PackageSource? Source, string? PluginVersion,
+        InstalledRelease Installed, string Domain, NexusMatch Match, LatestFile Latest);
+
+    private static bool InstalledEvidenceMatches(InstalledMod mod, CheckedUpdate cached) =>
+        cached.Source == mod.Source && cached.PluginVersion == mod.Version &&
+        (cached.Installed.Evidence != "legacy-upload+plugin" || ModUpdateResolver.PluginConfirms(mod, cached.Installed.Version));
 
     private static bool SameNexusTarget(NexusMatch? left, NexusMatch right) =>
         left?.ModUid == right.ModUid && left?.GameScopedId == right.GameScopedId;
@@ -32,10 +37,10 @@ public partial class InstalledViewModel
     {
         var mod = item.Mod;
         if (!_updateCache.TryGetValue(mod.DirectoryPath, out var update)) return;
-        if (update.LocalId != mod.Manifest?.LocalId || update.InstalledVersion != mod.UpdateVersion
+        if (update.LocalId != mod.Manifest?.LocalId || !InstalledEvidenceMatches(mod, update)
             || update.Domain != item.NexusDomain
             || ((item.IsNexusMatched || matchResolved) && !SameNexusTarget(item.NexusMatch, update.Match))
-            || !VersionText.IsNewer(update.Latest.EffectiveVersion, mod.UpdateVersion))
+            || !VersionText.IsNewer(update.Latest.EffectiveVersion, update.Installed.Version))
         {
             ClearUpdate(item);
             return;
@@ -215,7 +220,14 @@ public partial class InstalledViewModel
             var version = latest.Version;
             var effectiveVersion = latest.EffectiveVersion;
             _logger.Info($"[Update] candidate file={file.Id} version={effectiveVersion} fileVersionId={version.GameScopedId}");
-            if (!VersionText.IsNewer(effectiveVersion, item.Mod.UpdateVersion))
+            var installed = await _updateResolver.ResolveInstalledAsync(item.Mod, domain, match, effectiveVersion, latest);
+            if (!_allItems.Contains(item) || !SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) return false;
+            if (!installed.Confirmed)
+            {
+                _shell.SetStatus("无法确认已安装的 Nexus 文件版本，请稍后重试。", StatusKind.Warning);
+                return false;
+            }
+            if (!VersionText.IsNewer(effectiveVersion, installed.Version))
             {
                 InvalidateUpdate(item.Mod.PackageId);
                 RefreshUpdateSummary();
@@ -266,7 +278,9 @@ public partial class InstalledViewModel
                 item.Mod,
                 destination,
                 source,
-                backup);
+                backup, previousReleaseVersion: installed.Version);
+            if (result.Success)
+                await _sources.RecordAsync([InstalledSource.FromNexus(installation.GameDirectory, item.Mod.PackageId, source)]);
             _logger.Info($"[Update] install success={result.Success} backup={result.BackupPath ?? "none"} message={result.Message}");
             _shell.SetStatus(
                 result.Message,
@@ -294,6 +308,18 @@ public partial class InstalledViewModel
     {
         using var process = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         _logger.Info($"[Update] Process.Start returned pid={process?.Id.ToString() ?? "null"}");
+    }
+
+    private void LogComparison(InstalledMod mod, NexusUpdateTarget target, LatestFile? latest, InstalledRelease? installed, bool newer)
+    {
+        // Whitelist public numeric identifiers and numeric versions; never print raw metadata, paths, or URLs.
+        static string Number(string? text) => text is { Length: > 0 and <= 32 } && text.All(char.IsAsciiDigit) ? text : "?";
+        static string Version(string? text) => text is { Length: > 0 and <= 32 } && text.TrimStart('v', 'V').All(c => char.IsAsciiDigit(c) || c == '.') ? text : "?";
+        var dlls = string.Join(',', mod.Plugins.Select(plugin => Version(plugin.Version)).Distinct().Take(8));
+        var decision = latest is null ? "no-file" : installed is not { Confirmed: true } ? "unconfirmed" : newer ? "update" : "current";
+        _logger.Debug($"[UpdateCheck] mod={Number(target.GameScopedId)} uid={Number(target.ModUid)} installedFile={Number(mod.Source?.FileId)} " +
+            $"source={Version(mod.Source?.Version)} dll={dlls} installed={Version(installed?.Version)} evidence={installed?.Evidence ?? "none"} " +
+            $"candidateFile={Number(latest?.File.Id)} candidate={Version(latest?.EffectiveVersion)} decision={decision}");
     }
 
     private void ClearUpdate(InstalledModItemViewModel item)
@@ -353,6 +379,20 @@ public partial class InstalledViewModel
 
             token.ThrowIfCancellationRequested();
             if (revision != _checkRevision) return;
+            var comparisons = new Dictionary<InstalledModItemViewModel, InstalledRelease>();
+            foreach (var (item, match, target) in rows)
+            {
+                if (!result.Completed.TryGetValue(target, out var latest) || latest is null) continue;
+                try
+                {
+                    comparisons[item] = await _updateResolver.ResolveInstalledAsync(item.Mod, target.Domain, match,
+                        latest.EffectiveVersion, latest, token);
+                }
+                catch (NexusApiException ex) when (ex.StatusCode == 429) { retryAt = _updateBatch.RecordRateLimit(ex); }
+                catch (Exception) when (!token.IsCancellationRequested) { /* Keep the prior result on metadata failure. */ }
+            }
+            token.ThrowIfCancellationRequested();
+            if (revision != _checkRevision) return;
             var checkedCount = 0;
             var confirmedUpdates = 0;
             var failed = 0;
@@ -361,7 +401,11 @@ public partial class InstalledViewModel
                 if (!SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != target.Domain) continue;
                 checkedCount++;
                 if (!result.Completed.TryGetValue(target, out var latest)) { failed++; continue; }
-                if (latest is null || !VersionText.IsNewer(latest.EffectiveVersion, item.Mod.UpdateVersion))
+                comparisons.TryGetValue(item, out var installed);
+                var newer = latest is not null && installed is { Confirmed: true } && VersionText.IsNewer(latest.EffectiveVersion, installed.Version);
+                LogComparison(item.Mod, target, latest, installed, newer);
+                if (latest is not null && installed is not { Confirmed: true }) { failed++; continue; }
+                if (latest is null || !newer)
                 {
                     ClearUpdate(item);
                     continue;
@@ -369,7 +413,7 @@ public partial class InstalledViewModel
                 item.HasUpdate = true;
                 item.LatestVersionLabel = VersionText.Label(latest.EffectiveVersion);
                 _updateCache[item.Mod.DirectoryPath] = new CheckedUpdate(
-                    item.Mod.Manifest?.LocalId, item.Mod.UpdateVersion, target.Domain, match, latest);
+                    item.Mod.Manifest?.LocalId, item.Mod.Source, item.Mod.Version, installed!, target.Domain, match, latest);
                 confirmedUpdates++;
             }
 

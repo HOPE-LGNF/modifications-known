@@ -77,6 +77,10 @@ public interface INexusModsClient
         DateTimeOffset? uploadedAt,
         CancellationToken cancellationToken = default);
 
+    /// <summary>The specific v1 upload named by an nxm link, including archived files.</summary>
+    Task<string?> GetLegacyFileVersionAsync(string gameDomain, string modId, long fileId,
+        CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+
     Task<IReadOnlyList<NexusDownloadLink>> GetDownloadLinksAsync(
         string gameDomain,
         string fileVersionGameScopedId,

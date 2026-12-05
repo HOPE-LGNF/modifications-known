@@ -104,7 +104,8 @@ internal sealed class FakeFilePickerService : IFilePickerService
 
     public Task<string?> PickDataFolderAsync() => Task.FromResult<string?>(null);
 
-    public Task<string?> PickBackupFolderAsync() => Task.FromResult<string?>(null);
+    public string? BackupFolder { get; set; }
+    public Task<string?> PickBackupFolderAsync() => Task.FromResult(BackupFolder);
 }
 
 internal sealed class FakeAppLogger : IAppLogger

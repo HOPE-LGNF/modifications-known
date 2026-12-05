@@ -19,7 +19,7 @@ public static class UpdateStatus
             return ($"发现 {updates} 个可更新" + (failed > 0 ? $"，{failed} 个检查失败" : ""), StatusKind.Warning);
 
         return (failed > 0
-            ? $"已是最新版本，{failed} 个检查失败"
+            ? $"已确认 {checkedCount - failed} 个无需更新，另有 {failed} 个未能确认"
             : "已是最新版本", failed > 0 ? StatusKind.Warning : StatusKind.Success);
     }
 

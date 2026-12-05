@@ -5,6 +5,14 @@ namespace ModificationsKnown.Tests;
 
 public sealed class NexusVersionTextTests
 {
+    [Theory]
+    [InlineData("5.5.6", "Together-67-5-5-5-1700000000.zip", "5.5.6")]
+    [InlineData("v1", "Together-67-5-5-5-1700000000.zip", "5.5.5")]
+    [InlineData(null, "Together-123-5-5-5-1700000000.zip", null)]
+    [InlineData(null, "nxm-67-3685.zip", null)]
+    public void ResolveLegacyUploadUsesTheVersionOrAnArchiveNameBoundToTheMod(string? version, string name, string? expected) =>
+        Assert.Equal(expected, NexusVersionText.ResolveLegacyFile("67", version, name, null));
+
     [Fact]
     public void ExtractsSemanticVersionFromVersionNameWhenApiVersionIsVPrefixOnly()
     {

@@ -34,7 +34,7 @@
                                        FontSize="10"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        TextTrimming="CharacterEllipsis"
-                                       ToolTip.Tip="{privacy:PrivateText GamePath}" />
+                                       ToolTip.Tip="{Binding $self.Text}" />
                             <Grid ColumnDefinitions="*,*,*" ColumnSpacing="7">
                                 <Border Classes="stat-pill">
                                     <StackPanel Spacing="2">

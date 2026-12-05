@@ -78,7 +78,7 @@ public partial class LauncherSkinViewModel : ObservableObject, IAsyncPage
 
     public string Explanation => "主题只改变启动器自身的颜色变量，不会修改游戏、BepInEx 或第三方模组文件。";
 
-    public Task OnActivatedAsync()
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         RefreshSelection();
         return Task.CompletedTask;

@@ -13,7 +13,17 @@ public sealed record InstalledSource(
     string ModUid,
     string? Version,
     string? FileId,
-    DateTimeOffset RecordedAt);
+    DateTimeOffset RecordedAt)
+{
+    public string? FileIdKind { get; init; }
+
+    public PackageSource ToPackageSource() => PackageSource.Nexus(NexusName, GameDomain, GameScopedId, ModUid, FileId, Version)
+        with { FileIdKind = FileIdKind };
+
+    public static InstalledSource FromNexus(string gameDirectory, string packageName, PackageSource source) =>
+        new(gameDirectory, packageName, source.NexusName!, source.GameDomain!, source.GameScopedId!, source.ModUid ?? string.Empty,
+            source.Version, source.FileId, DateTimeOffset.UtcNow) { FileIdKind = source.FileIdKind };
+}
 
 public interface IInstalledSourceStore
 {

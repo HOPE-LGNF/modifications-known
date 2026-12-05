@@ -205,6 +205,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
     [ObservableProperty]
     private string _nxmRegistrationHint = "尚未注册 NXM 链接。";
 
+    private readonly string _downloadsDirectory;
     private string? _nxmFallbackUrl;
     private PendingFreeDownload? _pendingFreeDownload;
     private bool _openNexusWithNxm = true;
@@ -224,8 +225,10 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         IUserDialogService dialogs,
         PackageUpdateService updates,
         ModUpdateResolver updateResolver,
-        IAppLogger logger)
+        IAppLogger logger,
+        string? downloadsDirectory = null)
     {
+        _downloadsDirectory = downloadsDirectory ?? AppPaths.DownloadsDirectory;
         _shell = shell;
         _nexus = nexus;
         _settings = settings;
@@ -274,11 +277,11 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         ? string.Empty
         : $"https://www.nexusmods.com/{_settings.Current.NexusGameDomain}/mods/{SelectedCard.Summary.GameScopedId}";
 
-    public Task OnActivatedAsync()
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         ApiKeyMissing = !HasApiKey;
         RefreshNxmStatus();
-        return Mods.Count > 0 ? Task.CompletedTask : LoadPageAsync();
+        return Mods.Count > 0 ? Task.CompletedTask : LoadPageAsync(cancellationToken);
     }
 
     partial void OnSelectedCategoryChanged(string value) => ApplyCategoryFilter();
@@ -437,9 +440,12 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         _ = LoadPageAsync();
     }
 
-    private async Task LoadPageAsync()
+    private CancellationToken _listRequest;
+
+    private async Task LoadPageAsync(CancellationToken token = default)
     {
-        if (IsLoading) return;
+        if (IsLoading && !_listRequest.IsCancellationRequested) return;
+        _listRequest = token;
 
         ApiKeyMissing = !HasApiKey;
         IsLoading = true;
@@ -461,7 +467,8 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
                 },
                 _settings.Current.IncludeAdultMods);
 
-            var result = await _nexus.SearchModsAsync(_settings.Current.NexusGameDomain, query);
+            var result = await _nexus.SearchModsAsync(_settings.Current.NexusGameDomain, query, token);
+            if (token.IsCancellationRequested) return;
             _allCards.Clear();
             foreach (var summary in result.Items)
             {
@@ -495,6 +502,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
                 : $"找到 {TotalCount} 个匹配模组 · 第 {CurrentPage} 页";
             OnPropertyChanged(nameof(PageLabel));
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
         catch (NexusApiException exception)
         {
             _shell.SetStatus(exception.Message, StatusKind.Error);
@@ -507,7 +515,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         }
         finally
         {
-            IsLoading = false;
+            if (_listRequest == token) IsLoading = false;
         }
     }
 
@@ -569,9 +577,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         long ModId,
         long FileId,
         string NexusName,
-        string? Version,
-        string ModUid,
-        string? FileIdString);
+        string ModUid);
 
     private static string GetExtension(string url)
     {

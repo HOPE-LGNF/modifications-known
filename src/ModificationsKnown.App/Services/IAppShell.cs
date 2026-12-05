@@ -41,5 +41,5 @@ public interface IAppShell
 
 public interface IAsyncPage
 {
-    Task OnActivatedAsync();
+    Task OnActivatedAsync(CancellationToken cancellationToken = default);
 }

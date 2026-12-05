@@ -84,6 +84,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
     public string RequestedFocus { get; private set; } = string.Empty;
 
+    internal void ClearFocusRequest() => RequestedFocus = string.Empty;
+
     public void RequestFocus(string focus)
     {
         RequestedFocus = focus;
@@ -204,14 +206,13 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
     public string LogDirectory => _logger.LogDirectory;
 
-    public Task OnActivatedAsync()
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         if (!HasUnsavedChanges) LoadFromSettings();
         RefreshNxmStatus();
         RefreshGameVersions();
         DataRoot = _dataLocation.CurrentRoot;
         IsCustomDataRoot = _dataLocation.IsCustom;
-        if (!string.IsNullOrEmpty(RequestedFocus)) FocusRequest++;
         return Task.CompletedTask;
     }
 
@@ -286,12 +287,18 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         }
 
         var profile = _deletion.GetProfileDirectory(installation);
-        var saves = _deletion.ListSaves(installation);
-        var plan = await _dialogs.PickInstanceDeletionAsync(
-            installation,
-            saves,
-            profile,
-            _deletion.SuggestSaveTarget(installation));
+        InstanceDeletionPlan? plan;
+        try
+        {
+            var saves = await Task.Run(() => _deletion.ListSaves(installation));
+            plan = await _dialogs.PickInstanceDeletionAsync(
+                installation, saves, profile, _deletion.SuggestSaveTarget(installation));
+        }
+        catch (Exception exception)
+        {
+            await _dialogs.AlertAsync("无法读取实例存档", $"{exception.Message}\n请检查存档目录后重试。");
+            return;
+        }
         if (plan is null) return;
 
         if (InstanceDeletionService.IsInstanceRunning(installation))
@@ -305,17 +312,13 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         IsBusy = true;
         try
         {
-            var report = await _deletion.ExecuteAsync(installation, plan);
+            var installations = _shell.Game.Installations.ToArray();
+            var report = await Task.Run(() => _deletion.ExecuteAsync(installation, plan, installations: installations));
             var lines = report.Steps
                 .Select(step => $"{(step.Success ? "成功" : "失败")} · {step.Name}：{step.Message}")
                 .ToList();
             var message = string.Join(Environment.NewLine, lines);
             if (!string.IsNullOrWhiteSpace(message)) message = Environment.NewLine + message;
-
-            await _dialogs.AlertAsync(
-                report.Aborted ? "删除已中止" : report.Success ? "版本已删除" : "删除完成，但有失败项",
-                report.Summary + message,
-                "知道了");
 
             if (!report.Aborted)
             {
@@ -337,6 +340,11 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
                     report.Success ? $"已删除版本「{installation.DisplayLabel}」。" : report.Summary,
                     report.Success ? StatusKind.Success : StatusKind.Warning);
             }
+
+            await _dialogs.AlertAsync(
+                report.Aborted ? "删除已中止" : report.Success ? "版本已删除" : "删除完成，但有失败项",
+                report.Summary + message,
+                "知道了");
         }
         finally
         {

@@ -58,10 +58,7 @@ public sealed class ArchiveModInstaller : IModInstaller
             var result = packages
                 .Select(package => new ArchivedPackage(
                     package.PackageName,
-                    Directory.EnumerateFiles(package.SourceDirectory, "*", SearchOption.AllDirectories)
-                        .Where(IsDllFile)
-                        .Select(path => BepInExAssemblyReader.Read(path).Version)
-                        .FirstOrDefault(version => !string.IsNullOrWhiteSpace(version))))
+                    ReadArchiveVersion(package.SourceDirectory, package.PackageName)))
                 .ToList();
             return new ArchiveInspection(result);
         }
@@ -74,6 +71,18 @@ public sealed class ArchiveModInstaller : IModInstaller
         {
             TryDeleteDirectory(tempRoot);
         }
+    }
+
+    private static string? ReadArchiveVersion(string directory, string packageName)
+    {
+        var plugins = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Where(IsDllFile)
+            .Select(path => (Name: Path.GetFileNameWithoutExtension(path), Plugin: BepInExAssemblyReader.Read(path)))
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Plugin.Version)).ToList();
+        var named = plugins.Where(entry => string.Equals(entry.Name, packageName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(entry.Plugin.Name, packageName, StringComparison.OrdinalIgnoreCase)).ToList();
+        var versions = (named.Count > 0 ? named : plugins).Select(entry => entry.Plugin.Version)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return versions.Length == 1 ? versions[0] : null;
     }
 
     public Task<ModInstallResult> InstallArchiveAsync(

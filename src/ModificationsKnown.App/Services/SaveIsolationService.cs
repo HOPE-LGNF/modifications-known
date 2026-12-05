@@ -4,6 +4,7 @@ using System.Text;
 using ModificationsKnown.Core.Diagnostics;
 using ModificationsKnown.Core.Games;
 using ModificationsKnown.Infrastructure.Storage;
+using ModificationsKnown.Infrastructure.Saves;
 
 namespace ModificationsKnown.App.Services;
 
@@ -20,16 +21,20 @@ public sealed class SaveIsolationService
 {
     private readonly IAppLogger? _logger;
 
-    public SaveIsolationService(IAppLogger? logger = null)
+    private readonly string _liveSaveDirectory;
+
+    public SaveIsolationService(IAppLogger? logger = null, string? profilesRoot = null, string? liveSaveDirectory = null)
     {
         _logger = logger;
+        ProfilesRoot = profilesRoot ?? AppPaths.SaveProfilesDirectory;
+        _liveSaveDirectory = liveSaveDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "AppData", "LocalLow", "Orsoniks", "CasualtiesUnknown");
     }
 
-    public string ProfilesRoot => AppPaths.SaveProfilesDirectory;
+    public string ProfilesRoot { get; }
 
-    public string GetLiveSaveDirectory() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        "AppData", "LocalLow", "Orsoniks", "CasualtiesUnknown");
+    public string GetLiveSaveDirectory() => _liveSaveDirectory;
 
     public string GetProfileDirectory(GameInstallation installation)
     {
@@ -39,15 +44,11 @@ public sealed class SaveIsolationService
         return Path.Combine(ProfilesRoot, id);
     }
 
-    public Task<SaveIsolationResult> PrepareAsync(GameInstallation installation, CancellationToken cancellationToken = default)
-    {
-        if (!OperatingSystem.IsWindows())
-            return Task.FromResult(new SaveIsolationResult(true, "非 Windows 环境，跳过存档隔离。"));
+    public Task<SaveIsolationResult> PrepareAsync(GameInstallation installation, CancellationToken cancellationToken = default,
+        bool alreadyRunning = false) =>
+        Task.Run(() => PrepareCore(installation, alreadyRunning, cancellationToken), cancellationToken);
 
-        return Task.Run(() => PrepareCore(installation, cancellationToken), cancellationToken);
-    }
-
-    private SaveIsolationResult PrepareCore(GameInstallation installation, CancellationToken cancellationToken)
+    private SaveIsolationResult PrepareCore(GameInstallation installation, bool alreadyRunning, CancellationToken cancellationToken)
     {
         var live = GetLiveSaveDirectory();
         var profile = GetProfileDirectory(installation);
@@ -55,6 +56,19 @@ public sealed class SaveIsolationService
 
         try
         {
+            // A second game process may reuse the same working directory, but must never
+            // repair or retarget it under the first one. List is deliberately read-only.
+            var groups = new SaveGroupStore();
+            if (alreadyRunning)
+            {
+                groups.List(profile, cancellationToken);
+                return new SaveProfileSource(this).IsLive(profile) == true
+                    ? new SaveIsolationResult(true, "沿用正在运行实例的存档目录。", profile)
+                    : new SaveIsolationResult(false, "游戏正在运行，无法确认它使用的存档目录，请先关闭游戏。");
+            }
+            var group = groups.Recover(profile, cancellationToken);
+            if (!OperatingSystem.IsWindows())
+                return new SaveIsolationResult(true, "非 Windows 环境，跳过存档链接。", profile);
             Directory.CreateDirectory(parent);
             Directory.CreateDirectory(profile);
 
@@ -88,7 +102,7 @@ public sealed class SaveIsolationService
                 {
                     Directory.Delete(live, recursive: false);
                 }
-                else if (!HasRealSaveFiles(profile))
+                else if (group.ActiveId == SaveGroupStore.DefaultId && !HasRealSaveFiles(profile))
                 {
                     CopyDirectory(live, profile);
                     var backup = Path.Combine(
@@ -109,7 +123,9 @@ public sealed class SaveIsolationService
                 {
                     return new SaveIsolationResult(
                         false,
-                        "检测到未隔离的存档目录，但当前版本的存档配置已经有文件。为避免覆盖，未修改；请先手动备份。",
+                        group.ActiveId != SaveGroupStore.DefaultId
+                            ? "检测到游戏原有的非空存档目录。请先切回默认组启动一次，以接管原档，再切换到新组。"
+                            : "游戏原有目录和当前版本的存档目录均有文件。请先备份并核对两份内容，再选择要保留的进度。",
                         profile);
                 }
             }
