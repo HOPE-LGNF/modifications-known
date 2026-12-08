@@ -53,6 +53,84 @@ public class SaveGroupStoreTests
         Assert.Equal("second", File.ReadAllText(Path.Combine(profile, "save.sv")));
     }
 
+    [Fact]
+    public void RemovingAnInactiveGroupKeepsItsFilesAndRestoresTheOriginalGroupAfterRestart()
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("full");
+        var store = new SaveGroupStore();
+        var id = store.Create(profile, "Expedition").Groups[^1].Id;
+        var oldSelection = store.Switch(profile, id);
+        temp.CreateFile("full/save.sv", "expedition");
+        Assert.Throws<InvalidOperationException>(() => store.Archive(profile, id, oldSelection));
+        store.Switch(profile, "default");
+        var working = temp.CreateFile("full/save.sv", "working");
+        var archived = Path.Combine(SaveGroupStore.GetStorageDirectory(profile), id, "save.sv");
+        Assert.Throws<InvalidOperationException>(() => store.Archive(profile, "default", store.List(profile)));
+        Assert.Throws<InvalidOperationException>(() => store.Rename(profile, "default", "Renamed", store.List(profile)));
+        Assert.Throws<ArgumentException>(() => store.Rename(profile, id, "默认组", store.List(profile)));
+        using (SaveGroupStore.AcquireOperationLock(profile))
+            Assert.Throws<IOException>(() => store.Archive(profile, id, store.List(profile)));
+        Assert.Throws<IOException>(() => store.Archive(profile, id, oldSelection));
+        store.Rename(profile, id, "Renamed", store.List(profile));
+        Assert.Single(store.Archive(profile, id, store.List(profile)).Groups);
+        Assert.Equal("expedition", File.ReadAllText(archived));
+        Assert.Equal("working", File.ReadAllText(working));
+        var restarted = new SaveGroupStore();
+        var removed = Assert.Single(restarted.List(profile).Archived);
+        Assert.Equal(id, removed.Id);
+        Assert.Equal("Renamed", removed.Name);
+        var replacement = restarted.Create(profile, "Renamed").Groups[^1];
+        Assert.Throws<ArgumentException>(() => restarted.RestoreArchived(profile, id, restarted.List(profile)));
+        restarted.Rename(profile, replacement.Id, "Other", restarted.List(profile));
+        Assert.Equal("default", restarted.RestoreArchived(profile, id, restarted.List(profile)).ActiveId);
+        Assert.Empty(restarted.List(profile).Archived);
+        restarted.Switch(profile, id);
+        Assert.Equal("expedition", File.ReadAllText(working));
+    }
+
+    [Fact]
+    public void CatalogRewrittenByLegacyWriterInvalidatesAnOpenPreview()
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("full");
+        var store = new SaveGroupStore();
+        var id = store.Create(profile, "Second").Groups[^1].Id;
+        var path = Path.Combine(SaveGroupStore.GetStorageDirectory(profile), "catalog.json");
+        var legacy = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        legacy.Remove("Revision");
+        File.WriteAllText(path, legacy.ToJsonString());
+        File.SetLastWriteTimeUtc(path, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var preview = store.List(profile);
+        // A legacy switch away and back rewrites the same catalog content without a revision.
+        File.WriteAllText(path, legacy.ToJsonString());
+        Assert.Throws<IOException>(() => store.Archive(profile, id, preview));
+        Assert.Equal("default", store.List(profile).ActiveId);
+        Assert.Equal(id, store.Switch(profile, id, store.List(profile)).ActiveId);
+    }
+
+    [Fact]
+    public void StalePreviewCannotMutateEvenAfterTheSameGroupBecomesActiveAgain()
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("full");
+        var store = new SaveGroupStore();
+        var old = store.Create(profile, "Second");
+        var id = old.Groups[^1].Id;
+        store.Switch(profile, id);
+        store.Switch(profile, old.ActiveId);
+        Assert.Throws<IOException>(() => store.Archive(profile, id, old));
+        Assert.Throws<IOException>(() => store.Switch(profile, id, old));
+        Assert.Equal(old.ActiveId, store.List(profile).ActiveId);
+        var current = store.List(profile);
+        var storage = SaveGroupStore.GetStorageDirectory(profile);
+        var working = temp.CreateFile("full/save.sv", "old");
+        SeedPending(storage, id, false, "save.sv");
+        Assert.Throws<SaveGroupRecoveryRequiredException>(() => store.Archive(profile, id, current));
+        Assert.Throws<SaveGroupRecoveryRequiredException>(() => store.Switch(profile, id, current));
+        Assert.Equal("old", File.ReadAllText(working));
+    }
+
     [Theory]
     [InlineData(false, false)] // first rename completed, still archiving
     [InlineData(true, false)] // archived, same live name now available

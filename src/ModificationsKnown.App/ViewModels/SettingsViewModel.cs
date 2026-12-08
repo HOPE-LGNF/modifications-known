@@ -60,6 +60,20 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     [ObservableProperty]
     private bool _anonymizeConsole;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowSaveCharacterPicker))]
+    private SaveCardArtwork _saveArtwork;
+
+    [ObservableProperty]
+    private SaveCardCharacter _saveCharacter;
+
+    [ObservableProperty]
+    private SaveLayerFont _saveFont;
+
+    public bool ShowSaveCharacterPicker => SaveArtwork == SaveCardArtwork.CharacterLoading;
+
+    private SaveCardPreferences EditedSaveCardPreferences => new(SaveArtwork, SaveFont, SaveCharacter);
+
     partial void OnHideUserNameChanged(bool value) => PrivacyDisplay.Current.HideUserName = value;
     partial void OnAnonymizeConsoleChanged(bool value) => PrivacyDisplay.Current.AnonymizeConsole = value;
 
@@ -129,7 +143,10 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         nameof(ConfirmBeforeDelete),
         nameof(PreventMultipleInstances),
         nameof(HideUserName),
-        nameof(AnonymizeConsole)
+        nameof(AnonymizeConsole),
+        nameof(SaveArtwork),
+        nameof(SaveCharacter),
+        nameof(SaveFont)
     ];
 
     public bool HasUnsavedChanges
@@ -145,7 +162,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
                    || ConfirmBeforeDelete != saved.ConfirmBeforeDelete
                    || PreventMultipleInstances != saved.PreventMultipleInstances
                    || HideUserName != saved.HideUserName
-                   || AnonymizeConsole != saved.AnonymizeConsole;
+                   || AnonymizeConsole != saved.AnonymizeConsole
+                   || EditedSaveCardPreferences != saved.SaveCardPreferences;
         }
     }
 
@@ -581,7 +599,17 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             _settings.Current.PreventMultipleInstances = PreventMultipleInstances;
             _settings.Current.HideUserName = HideUserName;
             _settings.Current.AnonymizeConsole = AnonymizeConsole;
-            await _settings.SaveAsync();
+            var previousPreferences = _settings.Current.SaveCardPreferences;
+            _settings.Current.SaveCardPreferences = EditedSaveCardPreferences;
+            try
+            {
+                await _settings.SaveAsync();
+            }
+            catch
+            {
+                _settings.Current.SaveCardPreferences = previousPreferences;
+                throw;
+            }
             OnPropertyChanged(nameof(HasUnsavedChanges));
             _shell.SetStatus("设置已保存。", StatusKind.Success);
             await _shell.RefreshGameAsync();
@@ -901,6 +929,10 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             PreventMultipleInstances = _settings.Current.PreventMultipleInstances;
             HideUserName = _settings.Current.HideUserName;
             AnonymizeConsole = _settings.Current.AnonymizeConsole;
+            var preferences = _settings.Current.SaveCardPreferences;
+            SaveArtwork = preferences.Artwork;
+            SaveCharacter = preferences.CharacterOverride;
+            SaveFont = preferences.LayerFont;
         }
         finally
         {

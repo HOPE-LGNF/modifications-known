@@ -40,24 +40,79 @@ public sealed class SaveGroupPageTests
             var first = page.Instances[0];
             Assert.Equal("save.sv", Assert.Single(first.Groups[0].Files).RelativePath);
             var other = first.Groups.Single(g => g.Name == "另一组");
+            first.SelectedSaveGroup = other;
+            await first.PreviewTask;
+            Assert.True(other.IsEmpty);
+            Assert.Equal("default", groupStore.List(full.GameDirectory).ActiveId);
             using (gate.TryEnter())
             {
-                await other.SwitchCommand.ExecuteAsync(null);
+                await first.UseSelectedSaveGroupCommand.ExecuteAsync(null);
                 Assert.Equal(StatusKind.Warning, shell.LastStatusKind);
                 Assert.True(File.Exists(fullSave));
             }
-            await other.SwitchCommand.ExecuteAsync(null);
+            await first.UseSelectedSaveGroupCommand.ExecuteAsync(null);
             Assert.Equal("另一组", page.Instances[0].Groups[0].Name);
             Assert.True(page.Instances[0].Groups[0].IsActive);
             Assert.False(File.Exists(fullSave));
             Assert.Equal("shared", File.ReadAllText(settings));
             Assert.Equal("demo", File.ReadAllText(demoSave));
 
-            await first.Groups[0].SwitchCommand.ExecuteAsync(null);
+            await first.UseSelectedSaveGroupCommand.ExecuteAsync(null);
             Assert.Equal(StatusKind.Warning, shell.LastStatusKind);
             Assert.False(File.Exists(fullSave));
-            await page.Instances[0].Groups.Single(g => g.Name == "默认组").SwitchCommand.ExecuteAsync(null);
+            var row = page.Instances[0];
+            row.SelectedSaveGroup = row.Groups.Single(g => g.Name == "默认组");
+            await row.PreviewTask;
+            Assert.Equal("save.sv", Assert.Single(row.SelectedSaveGroup.Files).RelativePath);
+            Assert.False(File.Exists(fullSave));
+            await row.UseSelectedSaveGroupCommand.ExecuteAsync(null);
             Assert.Equal("full", File.ReadAllText(fullSave));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task LateArchiveReadCannotChangeTheNewPreviewOrTheActiveFiles()
+    {
+        var root = Directory.CreateTempSubdirectory("mk-preview-race-");
+        try
+        {
+            var game = Install(root, KnownGameProfiles.Full);
+            var profile = game.GameDirectory;
+            var store = new SaveGroupStore();
+            var slow = store.Create(profile, "慢组").Groups[^1].Id;
+            var fast = store.Create(profile, "快组").Groups[^1].Id;
+            store.Switch(profile, slow);
+            File.WriteAllText(Path.Combine(profile, "slot_1.sv"), "slow");
+            store.Switch(profile, fast);
+            File.WriteAllText(Path.Combine(profile, "slot_2.sv"), "fast");
+            store.Switch(profile, "default");
+            File.WriteAllText(Path.Combine(profile, "save.sv"), "active");
+            var catalog = Path.Combine(SaveGroupStore.GetStorageDirectory(profile), "catalog.json");
+            var originalCatalog = File.ReadAllBytes(catalog);
+            using var release = new ManualResetEventSlim();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var source = new DelayedArchiveProfiles(slow, entered, release);
+            var shell = new FakeAppShell(new FakeAppSettingsService());
+            shell.Game.Installations.Add(game);
+            using var monitor = new GameProcessMonitor(shell.Game);
+            var page = new SavesViewModel(shell, source, new SavePageDialogs(), new FakeFilePickerService(), new FakeAppLogger(), monitor);
+            await page.OnActivatedAsync();
+            var row = Assert.Single(page.Instances);
+            row.SelectedSaveGroup = row.Groups.Single(g => g.Id == slow);
+            var firstRead = row.PreviewTask;
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                row.SelectedSaveGroup = row.Groups.Single(g => g.Id == fast);
+                await row.PreviewTask;
+            }
+            finally { release.Set(); await firstRead; }
+            Assert.Equal(fast, row.SelectedSaveGroup!.Id);
+            Assert.Equal("slot_2.sv", Assert.Single(row.SelectedSaveGroup.Files).RelativePath);
+            Assert.Equal(originalCatalog, File.ReadAllBytes(catalog));
+            Assert.Equal("active", File.ReadAllText(Path.Combine(profile, "save.sv")));
+            Assert.Equal("slow", File.ReadAllText(Path.Combine(SaveGroupStore.GetArchiveDirectory(profile, slow), "slot_1.sv")));
         }
         finally { root.Delete(true); }
     }
@@ -80,7 +135,7 @@ public sealed class SaveGroupPageTests
             shell.Game.Installations.Add(demo);
             using var monitor = new GameProcessMonitor(shell.Game);
             var picker = new FakeFilePickerService();
-            var page = new SavesViewModel(shell, isolation, null!, picker, new FakeAppLogger(), monitor);
+            var page = new SavesViewModel(shell, isolation, new SavePageDialogs(), picker, new FakeAppLogger(), monitor);
             await page.OnActivatedAsync();
             foreach (var folder in new[] { root.FullName, root.CreateSubdirectory(".mk-groups").FullName, other.FullName })
             {
@@ -149,7 +204,7 @@ public sealed class SaveGroupPageTests
             try
             {
                 var scroll = view.FindControl<ScrollViewer>("InstancesScroll")!;
-                Assert.Equal(12, view.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("save-card")));
+                Assert.Equal(12, view.GetVisualDescendants().OfType<SaveLayerCard>().Count());
                 scroll.Offset = new Vector(0, 180);
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(scroll.Offset.Y > 0);
@@ -170,7 +225,20 @@ public sealed class SaveGroupPageTests
     private static GameInstallation Install(DirectoryInfo root, GameProfile edition) =>
         new(edition, root.CreateSubdirectory(edition.Id).FullName, null, false, false);
 
-    private sealed class LocalProfiles(Func<GameInstallation, CancellationToken, SaveProfileSnapshot>? read = null) : ISaveProfileSource
+    private sealed class DelayedArchiveProfiles(string slowId, TaskCompletionSource entered, ManualResetEventSlim release) : LocalProfiles, ISaveProfileSource
+    {
+        public SaveProfileSnapshot ReadArchive(GameInstallation game, string profile, string id, CancellationToken token)
+        {
+            if (id == slowId)
+            {
+                entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            }
+            return SaveProfileReader.Read(SaveGroupStore.GetArchiveDirectory(profile, id), game);
+        }
+    }
+
+    private class LocalProfiles(Func<GameInstallation, CancellationToken, SaveProfileSnapshot>? read = null) : ISaveProfileSource
     {
         public string? ManagedProfilesRoot => null;
         public InstanceSaveProfile Read(GameInstallation game, CancellationToken token) =>

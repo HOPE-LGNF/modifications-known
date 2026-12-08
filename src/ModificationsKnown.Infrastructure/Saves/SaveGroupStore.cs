@@ -4,15 +4,33 @@ using System.Text.Json.Serialization;
 namespace ModificationsKnown.Infrastructure.Saves;
 
 public sealed record SaveGroup(string Id, string Name);
-public sealed record SaveGroupSnapshot(string ActiveId, IReadOnlyList<SaveGroup> Groups);
+public sealed record ArchivedSaveGroup(string Id, string Name, DateTimeOffset ArchivedAt);
+public sealed record SaveGroupSnapshot(string ActiveId, IReadOnlyList<SaveGroup> Groups)
+{
+    public IReadOnlyList<ArchivedSaveGroup> Archived { get; init; } = [];
+    public Guid Revision { get; init; }
+    internal DateTime? LegacyWriteTimeUtc { get; init; }
+
+    public void EnsureCurrent(SaveGroupSnapshot actual)
+    {
+        if (ActiveId != actual.ActiveId || Revision != actual.Revision || LegacyWriteTimeUtc != actual.LegacyWriteTimeUtc ||
+            !Groups.SequenceEqual(actual.Groups))
+            throw new IOException("存档组已变更，请刷新后重试。");
+    }
+}
 public sealed class SaveGroupRecoveryRequiredException() : IOException("上一次存档组切换尚未完成，请恢复后继续。");
 
 public interface ISaveGroupStore
 {
     SaveGroupSnapshot List(string profile, CancellationToken token = default);
     SaveGroupSnapshot Create(string profile, string name, CancellationToken token = default);
+    SaveGroupSnapshot Create(string profile, string name, SaveGroupSnapshot expected, CancellationToken token = default);
+    SaveGroupSnapshot Rename(string profile, string id, string name, SaveGroupSnapshot expected);
+    SaveGroupSnapshot Archive(string profile, string id, SaveGroupSnapshot expected);
+    SaveGroupSnapshot RestoreArchived(string profile, string id, SaveGroupSnapshot expected, string? name = null);
     SaveGroupSnapshot Switch(string profile, string id, CancellationToken token = default);
     SaveGroupSnapshot Switch(string profile, string id, string expectedActiveId, CancellationToken token = default);
+    SaveGroupSnapshot Switch(string profile, string id, SaveGroupSnapshot expected, CancellationToken token = default);
     SaveGroupSnapshot Recover(string profile, CancellationToken token = default);
 }
 
@@ -23,8 +41,15 @@ public sealed class SaveGroupStore : ISaveGroupStore
     private sealed record Journal(string TargetId, [property: JsonRequired] bool Installing, SaveGroupFiles.Entry[] Outgoing, SaveGroupFiles.Entry[] Incoming);
     private sealed record Catalog(int Version, string ActiveId, SaveGroup[] Groups, [property: JsonRequired] Journal? Pending)
     {
+        public ArchivedSaveGroup[]? Archived { get; init; }
+        public Guid Revision { get; init; }
+        [JsonIgnore] public DateTime? LegacyWriteTimeUtc { get; init; }
+
         [JsonIgnore]
-        public SaveGroupSnapshot Snapshot => new(ActiveId, Array.AsReadOnly(Groups));
+        public SaveGroupSnapshot Snapshot => new(ActiveId, Array.AsReadOnly(Groups))
+        {
+            Archived = Array.AsReadOnly(Archived ?? []), Revision = Revision, LegacyWriteTimeUtc = LegacyWriteTimeUtc
+        };
     }
 
     private static string Normalize(string profile)
@@ -43,6 +68,12 @@ public sealed class SaveGroupStore : ISaveGroupStore
     {
         profile = Normalize(profile);
         return Path.Combine(Path.GetDirectoryName(profile)!, ".mk-groups", Path.GetFileName(profile));
+    }
+
+    public static string GetArchiveDirectory(string profile, string id)
+    {
+        if (!ValidId(id)) throw new ArgumentException("存档组标识无效。", nameof(id));
+        return Path.Combine(GetStorageDirectory(profile), id);
     }
 
     // Keep this inode outside both directories so a recoverable instance removal can hold the same lock.
@@ -73,36 +104,102 @@ public sealed class SaveGroupStore : ISaveGroupStore
         return Complete(Normalize(profile), Read(profile)).Snapshot;
     }
 
-    public SaveGroupSnapshot Create(string profile, string name, CancellationToken token = default)
+    public SaveGroupSnapshot Create(string profile, string name, CancellationToken token = default) =>
+        CreateCore(profile, name, null, token);
+
+    public SaveGroupSnapshot Create(string profile, string name, SaveGroupSnapshot expected, CancellationToken token = default) =>
+        CreateCore(profile, name, expected, token);
+
+    private static SaveGroupSnapshot CreateCore(string profile, string name, SaveGroupSnapshot? expected, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        profile = Normalize(profile);
+        return UpdateCatalog(profile, expected, catalog => catalog with
+        {
+            Groups = [.. catalog.Groups, new(Guid.NewGuid().ToString("N"), GroupName(catalog, name))]
+        });
+    }
+
+    public SaveGroupSnapshot Rename(string profile, string id, string name, SaveGroupSnapshot expected) =>
+        UpdateCatalog(profile, expected, catalog =>
+        {
+            var group = EditableGroup(catalog, id);
+            var renamed = group with { Name = GroupName(catalog, name, id) };
+            return catalog with { Groups = catalog.Groups.Select(g => g.Id == id ? renamed : g).ToArray() };
+        });
+
+    public SaveGroupSnapshot Archive(string profile, string id, SaveGroupSnapshot expected) =>
+        UpdateCatalog(profile, expected, catalog =>
+        {
+            var group = EditableGroup(catalog, id);
+            if (group.Id == catalog.ActiveId) throw new InvalidOperationException("请先切换到其他组，再删除此组。");
+            // Inactive files are already archived under their immutable id. One durable catalog
+            // replacement keeps their original name and recovery order without moving any files.
+            return catalog with
+            {
+                Version = 2,
+                Groups = catalog.Groups.Where(g => g.Id != id).ToArray(),
+                Archived = [.. catalog.Archived ?? [], new(id, group.Name, DateTimeOffset.UtcNow)]
+            };
+        });
+
+    public SaveGroupSnapshot RestoreArchived(string profile, string id, SaveGroupSnapshot expected, string? name = null) =>
+        UpdateCatalog(profile, expected, catalog =>
+        {
+            var removed = catalog.Archived?.SingleOrDefault(g => g.Id == id)
+                ?? throw new InvalidOperationException("该组已不在可恢复列表中，请刷新。");
+            return catalog with
+            {
+                Version = catalog.Archived!.Length == 1 ? 1 : 2,
+                Groups = [.. catalog.Groups, new(id, GroupName(catalog, name ?? removed.Name))],
+                Archived = catalog.Archived.Where(g => g.Id != id).ToArray()
+            };
+        });
+
+    private static SaveGroup EditableGroup(Catalog catalog, string id)
+    {
+        if (id == DefaultId) throw new InvalidOperationException("默认组名称固定，始终保留。");
+        return catalog.Groups.SingleOrDefault(g => g.Id == id) ?? throw new InvalidOperationException("存档组不存在，请刷新。");
+    }
+
+    private static string GroupName(Catalog catalog, string name, string? exceptId = null)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         name = name.Trim();
         if (!ValidName(name)) throw new ArgumentException("请输入 1 至 80 个字符的组名。", nameof(name));
-        using var held = AcquireOperationLock(profile);
-        var catalog = Complete(profile, Read(profile));
-        if (catalog.Groups.Any(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
+        if (catalog.Groups.Any(g => g.Id != exceptId && string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("该实例已有同名存档组。", nameof(name));
-        var group = new SaveGroup(Guid.NewGuid().ToString("N"), name);
-        catalog = catalog with { Groups = [.. catalog.Groups, group] };
-        Write(profile, catalog);
-        return catalog.Snapshot;
+        return name;
+    }
+
+    private static SaveGroupSnapshot UpdateCatalog(string profile, SaveGroupSnapshot? expected, Func<Catalog, Catalog> update)
+    {
+        profile = Normalize(profile);
+        using var held = AcquireOperationLock(profile);
+        var catalog = Read(profile);
+        if (expected is not null && catalog.Pending is not null) throw new SaveGroupRecoveryRequiredException();
+        expected?.EnsureCurrent(catalog.Snapshot);
+        return Write(profile, update(Complete(profile, catalog))).Snapshot;
     }
 
     public SaveGroupSnapshot Switch(string profile, string id, CancellationToken token = default) =>
-        SwitchCore(profile, id, null, token);
+        SwitchCore(profile, id, null, null, token);
 
     public SaveGroupSnapshot Switch(string profile, string id, string expectedActiveId, CancellationToken token = default) =>
-        SwitchCore(profile, id, expectedActiveId, token);
+        SwitchCore(profile, id, expectedActiveId, null, token);
 
-    private static SaveGroupSnapshot SwitchCore(string profile, string id, string? expected, CancellationToken token)
+    public SaveGroupSnapshot Switch(string profile, string id, SaveGroupSnapshot expected, CancellationToken token = default) =>
+        SwitchCore(profile, id, expected.ActiveId, expected, token);
+
+    private static SaveGroupSnapshot SwitchCore(string profile, string id, string? expectedActiveId, SaveGroupSnapshot? expected, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         profile = Normalize(profile);
         using var held = AcquireOperationLock(profile);
-        var catalog = Complete(profile, Read(profile));
-        if (expected is not null && catalog.ActiveId != expected) throw new IOException("当前存档组已改变，请刷新后重试。");
+        var catalog = Read(profile);
+        if (expected is not null && catalog.Pending is not null) throw new SaveGroupRecoveryRequiredException();
+        expected?.EnsureCurrent(catalog.Snapshot);
+        catalog = Complete(profile, catalog);
+        if (expectedActiveId is not null && catalog.ActiveId != expectedActiveId) throw new IOException("当前存档组已改变，请刷新后重试。");
         if (!catalog.Groups.Any(g => g.Id == id)) throw new ArgumentException("存档组不存在。", nameof(id));
         if (id == catalog.ActiveId) return catalog.Snapshot;
 
@@ -141,9 +238,7 @@ public sealed class SaveGroupStore : ISaveGroupStore
         }
         SaveGroupFiles.RemoveEmptySaveDirectories(profile, plan.Outgoing);
         foreach (var entry in plan.Incoming) SaveGroupFiles.Transfer(entry, Path.Combine(storage, plan.TargetId), profile);
-        catalog = catalog with { ActiveId = plan.TargetId, Pending = null };
-        Write(profile, catalog);
-        return catalog;
+        return Write(profile, catalog with { ActiveId = plan.TargetId, Pending = null });
     }
 
     private static Catalog Read(string profile)
@@ -164,14 +259,23 @@ public sealed class SaveGroupStore : ISaveGroupStore
         {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             catalog = JsonSerializer.Deserialize<Catalog>(stream);
+            // Older writers replace the file without recording a revision. Inspect the same
+            // open file that supplied the JSON, even if a writer has since renamed over it.
+            if (catalog is { Version: 1, Revision: var revision } && revision == Guid.Empty)
+                catalog = catalog with { LegacyWriteTimeUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle) };
         }
         catch (JsonException ex) { throw new InvalidDataException("无法读取存档组索引。", ex); }
-        if (catalog is not { Version: 1, Groups.Length: > 0 } ||
+        if (catalog is not { Version: 1 or 2, Groups.Length: > 0 } ||
             catalog.Groups.Any(g => g is null || !ValidId(g.Id) || !ValidName(g.Name)) ||
             !catalog.Groups.Any(g => g.Id == DefaultId) || !catalog.Groups.Any(g => g.Id == catalog.ActiveId) ||
             catalog.Groups.Select(g => g.Id).Distinct().Count() != catalog.Groups.Length ||
             catalog.Groups.Select(g => g.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != catalog.Groups.Length)
             throw new InvalidDataException("存档组索引无效。");
+        if ((catalog.Version == 2 && catalog.Archived is null) || (catalog.Version == 1 && catalog.Archived is { Length: > 0 }))
+            throw new InvalidDataException("存档组归档索引无效。");
+        var ids = catalog.Groups.Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+        if (catalog.Archived?.Any(g => g is null || !ValidId(g.Id) || !ids.Add(g.Id) || !ValidName(g.Name) || g.ArchivedAt == default) == true)
+            throw new InvalidDataException("存档组归档记录无效。");
         if (catalog.Pending is { } plan)
         {
             if (plan.TargetId == catalog.ActiveId || !catalog.Groups.Any(g => g.Id == plan.TargetId))
@@ -194,8 +298,9 @@ public sealed class SaveGroupStore : ISaveGroupStore
             e.Sha256 is not { Length: 64 } || !e.Sha256.All(char.IsAsciiHexDigit))) throw new InvalidDataException("存档组事务文件清单无效。");
     }
 
-    private static void Write(string profile, Catalog catalog)
+    private static Catalog Write(string profile, Catalog catalog)
     {
+        catalog = catalog with { Revision = Guid.NewGuid(), LegacyWriteTimeUtc = null };
         var storage = GetStorageDirectory(profile);
         SaveGroupFiles.EnsureDirectory(storage);
         var file = Path.Combine(storage, "catalog.json");
@@ -207,5 +312,6 @@ public sealed class SaveGroupStore : ISaveGroupStore
             stream.Flush(flushToDisk: true);
         }
         SaveGroupFiles.Rename(staging, file, replace: true);
+        return catalog;
     }
 }

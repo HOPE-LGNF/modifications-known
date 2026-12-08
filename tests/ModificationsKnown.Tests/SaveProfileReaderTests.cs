@@ -27,7 +27,8 @@ public class SaveProfileReaderTests
         Gzip(profile, "save.sv", "{" + DemoBody + extra + "}");
         var file = Assert.Single(SaveProfileReader.Read(profile, game).Files);
         Assert.Contains(character, file.Detail);
-        Assert.Contains("续玩层级 3", file.Detail);
+        Assert.Equal(new SaveLayer(3, SaveLayerMeaning.Resume), file.Layer);
+        Assert.Equal(character.StartsWith("Experiment") ? "Experiment" : null, file.Character);
         Assert.Contains("1:02:30", file.Detail);
     }
 
@@ -56,7 +57,7 @@ public class SaveProfileReaderTests
         var profile = temp.CreateDirectory("profile");
         var game = Game(temp, KnownGameProfiles.Full);
         Gzip(profile, "slot_1.sv", "{" + DemoBody + ",\"character\":1}");
-        File.WriteAllText(Path.Combine(profile, "slot_1.sv.meta"), """{"BiomeIndex":7,"IGTSeconds":12,"SeedValue":17}""");
+        File.WriteAllText(Path.Combine(profile, "slot_1.sv.meta"), """{"BiomeIndex":7,"UseVanillaLayerSpawn":false,"IGTSeconds":12,"SeedValue":17}""");
         File.WriteAllText(Path.Combine(profile, "qol_slots.json"), """{"Slots":[1,3],"Names":{"1":"Custom"}}""");
         File.WriteAllText(Path.Combine(profile, "slot_2.sv.meta"), """{"Timestamp":"\uDEAD"}""");
         Gzip(profile, "slot_2.sv", "{" + DemoBody + ",\"character\":2}");
@@ -65,16 +66,18 @@ public class SaveProfileReaderTests
         File.WriteAllText(Path.Combine(profile, "other.save"), "{\"character\":1}");
         var files = SaveProfileReader.Read(profile, game).Files;
         var slot = files.Single(f => f.RelativePath == "slot_1.sv");
-        Assert.Contains("QoL", slot.Format);
-        Assert.Contains("8", slot.Detail);
+        Assert.Equal("QoL Unknown · 槽位 1", slot.Format);
+        Assert.Equal(new SaveLayer(8, SaveLayerMeaning.Current), slot.Layer);
         Assert.Contains("0:00:12", slot.Detail);
         Assert.Contains("17", slot.Detail);
         Assert.Contains("Milky", slot.Detail);
-        Assert.Contains("登记槽位 2", slot.Detail);
+        Assert.DoesNotContain("登记槽位", slot.Detail);
+        Assert.DoesNotContain("已有存档", slot.Detail);
         Assert.Equal(4, files.Count);
         Assert.Contains("Dune", files.Single(f => f.RelativePath == "slot_2.sv").Detail);
         var damaged = files.Single(f => f.RelativePath == "slot_3.sv");
-        Assert.Contains("4", damaged.Detail);
+        Assert.Null(damaged.Layer);
+        Assert.Contains("记录层索引 3", damaged.Detail);
         Assert.Contains("无法解读", damaged.Detail);
         Assert.Contains("无法解读", files.Single(f => f.RelativePath == "other.save").Detail);
     }
@@ -95,6 +98,7 @@ public class SaveProfileReaderTests
         }
         Gzip(profile, "slot_6.sv", "{" + DemoBody + "}");
         File.WriteAllText(Path.Combine(profile, "slot_6.client.json"), """{"items":[{},{}]}""");
+        File.WriteAllText(Path.Combine(profile, "slot_6.sv.meta"), """{"BiomeIndex":5,"UseVanillaLayerSpawn":false}""");
         foreach (var path in new[] { "settings.json", "mp_settings.json", "mp_rule_presets.json", "Player.log", "orphan.meta", "mp_rules.json" })
             File.WriteAllText(Path.Combine(profile, path), "{}");
         Gzip(temp.CreateDirectory("profile", "co-op"), "save.sv", "{" + DemoBody + "}");
@@ -103,14 +107,85 @@ public class SaveProfileReaderTests
         {
             var world = files.Single(f => f.RelativePath == Path.Combine(name, "save.sv"));
             Assert.Contains("5.5.6", world.Detail);
-            Assert.Contains("玩家 1", world.Detail);
+            Assert.Contains(new SaveCardFact("玩家位置记录", "1"), world.Facts);
             Assert.DoesNotContain("private", world.Detail);
             Assert.Contains("世界", world.Format);
             Assert.Contains("Milky", files.Single(f => f.RelativePath == Path.Combine(name, "STEAM_17", "save.sv")).Detail);
         }
         Assert.Equal(6, files.Count);
-        Assert.Contains("物品 2", files.Single(f => f.RelativePath == "slot_6.sv").Detail);
+        var client = files.Single(f => f.RelativePath == "slot_6.sv");
+        Assert.Contains("物品 2", client.Detail);
+        Assert.Null(client.Layer);
+        Assert.DoesNotContain("记录层索引", client.Detail);
         Assert.Contains("无法解读", files.Single(f => f.RelativePath == Path.Combine("co-op", "save.sv")).Detail);
+    }
+
+    [Fact]
+    public void TransferredWorldKeepsLayerAndTimeWithoutAttributingOldBodyToFreshHost()
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("profile");
+        var session = temp.CreateDirectory("profile", "mp_save");
+        File.WriteAllText(Path.Combine(session, "mp_rules.json"), """{"LEVEL":true,"TRANSFER_FRESH_HOST":"123456789"}""");
+        Gzip(session, "save.sv", """{"biome":7,"character":1,"runTime":61}""");
+        Gzip(temp.CreateDirectory("profile", "mp_save", "STEAM_17"), "save.sv", """{"biome":7,"character":1}""");
+        var files = SaveProfileReader.Read(profile, Game(temp, KnownGameProfiles.Full)).Files;
+        var world = files.Single(f => f.RelativePath == Path.Combine("mp_save", "save.sv"));
+        Assert.Null(world.Character);
+        Assert.Contains(new SaveCardFact("房主角色", "角色未知"), world.Facts);
+        Assert.DoesNotContain("Milky", world.Detail);
+        Assert.DoesNotContain("123456789", world.Detail);
+        Assert.Equal(new SaveLayer(8, SaveLayerMeaning.Current), world.Layer);
+        Assert.Contains(new SaveCardFact("本局用时", "0:01:01"), world.Facts);
+        Assert.Equal("Milky", files.Single(f => f != world).Character);
+    }
+
+    [Theory]
+    [InlineData("""{"BiomeIndex":11,"UseVanillaLayerSpawn":true}""", 12, SaveLayerMeaning.Resume)]
+    [InlineData("""{"BiomeIndex":0,"UseVanillaLayerSpawn":false}""", 1, SaveLayerMeaning.Current)]
+    [InlineData("""{"BiomeIndex":7,"UseVanillaLayerSpawn":"false"}""", null, null)]
+    [InlineData("""{"BiomeIndex":0}""", null, null)]
+    [InlineData("""{"UseVanillaLayerSpawn":true}""", null, null)]
+    [InlineData("""{"BiomeIndex":12,"UseVanillaLayerSpawn":true}""", null, null)]
+    [InlineData("""{"BiomeIndex":4,"UseVanillaLayerSpawn":false,"SaveKind":"MultiplayerClientInventory"}""", null, null)]
+    [InlineData(null, null, null)]
+    public void QolLayerRequiresExplicitModeAndIndexInTheSameSidecar(string? meta, int? number, SaveLayerMeaning? meaning)
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("profile");
+        Gzip(profile, "autosave.sv", "{" + DemoBody + "}");
+        if (meta is not null) File.WriteAllText(Path.Combine(profile, "autosave.sv.meta"), meta);
+        var file = Assert.Single(SaveProfileReader.Read(profile, Game(temp, KnownGameProfiles.Full)).Files);
+        Assert.Equal("QoL Unknown · 自动存档", file.Format);
+        Assert.Equal(number, file.Layer?.Number);
+        Assert.Equal(meaning, file.Layer?.Meaning);
+    }
+
+    [Theory]
+    [InlineData("true", 7, 8, 9, SaveLayerMeaning.Current)]
+    [InlineData("false", 7, 7, 8, SaveLayerMeaning.Resume)]
+    [InlineData("false", 0, 1, 1, SaveLayerMeaning.Resume)]
+    [InlineData("true", 12, null, null, null)]
+    [InlineData("null", 7, null, null, null)]
+    [InlineData("0", 7, null, null, null)]
+    [InlineData(null, 7, null, null, null)]
+    public void WorldAndPlayerDecodeTheirOwnBodyUsingOnlyTheirSessionHeader(string? level, int biome,
+        int? worldNumber, int? playerNumber, SaveLayerMeaning? meaning)
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("profile");
+        var map = temp.CreateDirectory("profile", "mp_debug_save", "A2");
+        Gzip(map, "save.sv", $$"""{"biome":{{biome}}}""");
+        Gzip(temp.CreateDirectory("profile", "mp_debug_save", "A2", "NAME_61"), "save.sv", $$"""{"biome":{{biome + 1}}}""");
+        File.WriteAllText(Path.Combine(profile, "mp_debug_save", "mp_rules.json"), """{"LEVEL":true}""");
+        if (level is not null) File.WriteAllText(Path.Combine(map, "mp_rules.json"), $$"""{"LEVEL":{{level}}}""");
+        var files = SaveProfileReader.Read(profile, Game(temp, KnownGameProfiles.Full)).Files;
+        var world = files.Single(f => f.RelativePath == Path.Combine("mp_debug_save", "A2", "save.sv"));
+        var player = files.Single(f => f.RelativePath == Path.Combine("mp_debug_save", "A2", "NAME_61", "save.sv"));
+        Assert.Equal(worldNumber, world.Layer?.Number);
+        Assert.Equal(playerNumber, player.Layer?.Number);
+        Assert.Equal(meaning, world.Layer?.Meaning);
+        Assert.Equal(meaning, player.Layer?.Meaning);
     }
 
     [Fact]

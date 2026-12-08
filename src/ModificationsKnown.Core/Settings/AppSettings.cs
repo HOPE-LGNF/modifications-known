@@ -36,5 +36,10 @@ public sealed class AppSettings
 
     public int PageSize { get; set; } = 24;
 
+    public SaveCardPreferences SaveCardPreferences { get; set; } = new();
+
+    [System.Text.Json.Serialization.JsonConverter(typeof(CompactSaveListConverter))]
+    public bool CompactSaveList { get; set; }
+
     public DateTimeOffset? LastLaunchAt { get; set; }
 }

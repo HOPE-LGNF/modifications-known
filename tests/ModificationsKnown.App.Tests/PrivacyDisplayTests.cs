@@ -5,6 +5,11 @@ using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ModificationsKnown.App.Presentation;
+using ModificationsKnown.App.Services;
+using ModificationsKnown.Infrastructure.Saves;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Controls.Primitives;
 using ModificationsKnown.App.Views;
 
 namespace ModificationsKnown.App.Tests;
@@ -77,21 +82,34 @@ public sealed class PrivacyDisplayTests
     }
 
     [AvaloniaFact]
-    public void TogetherFileListMasksPlayerDirectoriesOnlyInKnownSaveLayouts()
+    public async Task TogetherFileListMasksPlayerDirectoriesOnlyInKnownSaveLayouts()
     {
-        var files = new[] { "mp_save/NAME_Alice/save.sv", @"slot_1.mp\STEAM_123\save.sv",
+        var files = new[] { "mp_save/NAME_Alice/save.sv", @"slot_1.mp\STEAM_123\save.sv", @"slot_1.mp\save.sv",
             "mp_debug_save/map/NAME_Bob/save.sv", "mods/NAME_Alice/save.sv", "mp_save/NAME_notes.txt" }
-            .Select(path => new { RelativePath = path }).ToArray();
-        var groups = new[] { new { Name = "默认组", IsActive = true, Files = files } };
-        var view = new SavesView { DataContext = new { Instances = new[] { new { Groups = groups } } } };
+            .Select(path => new SaveProfileFile(path, 5, DateTime.Today)).ToArray();
+        var profile = Directory.CreateTempSubdirectory("mk-privacy-card-");
+        var shell = new FakeAppShell(new FakeAppSettingsService());
+        using var monitor = new GameProcessMonitor(shell.Game);
+        var view = new SavesView { DataContext = await SaveCardsViewTests.OpenPage(shell, monitor, profile, files) };
         var window = HeadlessWindowHost.Show(view);
         try
         {
             PrivacyDisplay.Current.HideUserName = true;
             Dispatcher.UIThread.RunJobs();
-            var texts = view.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
+            var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), item => item.IsEffectivelyVisible);
+            Assert.Equal("玩家存档（1）", expander.Header);
+            Assert.False(expander.IsExpanded);
+            var header = Assert.Single(expander.GetVisualDescendants().OfType<ToggleButton>());
+            Assert.True(header.Focus());
+            window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(expander.IsExpanded);
+            var visible = view.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).ToArray();
+            var texts = visible.Select(t => t.Text).ToArray();
             Assert.Contains("mp_save/NAME_***/save.sv", texts);
-            Assert.Contains(@"slot_1.mp\STEAM_***\save.sv", texts);
+            var player = Assert.Single(visible, text => text.Text == @"slot_1.mp\STEAM_***\save.sv");
+            Assert.Equal(player.Text, ToolTip.GetTip(player));
             Assert.Contains("mp_debug_save/map/NAME_***/save.sv", texts);
             Assert.Contains("mods/NAME_Alice/save.sv", texts);
             Assert.Contains("mp_save/NAME_notes.txt", texts);
@@ -99,12 +117,56 @@ public sealed class PrivacyDisplayTests
             PrivacyDisplay.Current.HideUserName = false;
             Dispatcher.UIThread.RunJobs();
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == files[0].RelativePath);
+            Assert.Equal(files[1].RelativePath, player.Text);
+            Assert.Equal(player.Text, ToolTip.GetTip(player));
         }
         finally
         {
             PrivacyDisplay.Current.HideUserName = false;
             HeadlessWindowHost.Close(window);
+            profile.Delete(true);
         }
+    }
+
+    [AvaloniaFact]
+    public async Task PreviewAndActiveGroupNamesKeepTheUserMaskWhenTheSuffixAppears()
+    {
+        var profile = Directory.CreateTempSubdirectory("mk-private-group-");
+        try
+        {
+            var store = new SaveGroupStore();
+            store.Create(profile.FullName, Environment.UserName);
+            var shell = new FakeAppShell(new FakeAppSettingsService());
+            using var monitor = new GameProcessMonitor(shell.Game);
+            var page = await SaveCardsViewTests.OpenPage(shell, monitor, profile);
+            var view = new SavesView { DataContext = page };
+            var window = HeadlessWindowHost.Show(view);
+            try
+            {
+                PrivacyDisplay.Current.HideUserName = true;
+                ComboBox Picker() => Assert.Single(view.GetVisualDescendants().OfType<ComboBox>());
+                IEnumerable<TextBlock> NameParts() => Picker().GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible);
+                Picker().SelectedIndex = 1;
+                await page.Instances[0].PreviewTask;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Contains(NameParts(), text => text.Text == "***" && Equals(ToolTip.GetTip(text), "***"));
+                Assert.DoesNotContain(NameParts(), text => text.Text == " · 使用中");
+                await page.Instances[0].UseSelectedSaveGroupCommand.ExecuteAsync(null);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(Environment.UserName, page.Instances[0].ActiveGroup!.Name);
+                Assert.Contains(NameParts(), text => text.Text == " · 使用中");
+                Assert.Contains(NameParts(), text => text.Text == "***" && Equals(ToolTip.GetTip(text), "***"));
+                PrivacyDisplay.Current.HideUserName = false;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Contains(NameParts(), text => text.Text == Environment.UserName && Equals(ToolTip.GetTip(text), Environment.UserName));
+            }
+            finally
+            {
+                PrivacyDisplay.Current.HideUserName = false;
+                HeadlessWindowHost.Close(window);
+            }
+        }
+        finally { profile.Delete(true); }
     }
 
     [AvaloniaFact]

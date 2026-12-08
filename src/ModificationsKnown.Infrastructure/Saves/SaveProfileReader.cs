@@ -5,7 +5,20 @@ using ModificationsKnown.Core.Games;
 
 namespace ModificationsKnown.Infrastructure.Saves;
 
-public sealed record SaveProfileFile(string RelativePath, long Length, DateTime Modified, string Format = "", string Detail = "");
+public enum SaveLayerMeaning { Current, Resume }
+public sealed record SaveLayer(int Number, SaveLayerMeaning Meaning)
+{
+    public string Label => Meaning == SaveLayerMeaning.Current ? "当前层级" : "续玩层级";
+}
+
+public sealed record SaveCardFact(string Label, string Value);
+
+public sealed record SaveProfileFile(string RelativePath, long Length, DateTime Modified, string Format = "", string Detail = "")
+{
+    public SaveLayer? Layer { get; init; }
+    public string? Character { get; init; }
+    public IReadOnlyList<SaveCardFact> Facts { get; init; } = [];
+}
 public sealed record SaveProfileSnapshot(string Edition, IReadOnlyList<SaveProfileFile> Files, string Notice, bool Exists);
 
 /// <summary>Read-only inventory of one installation's managed profile. No path in a save or sidecar is opened.</summary>

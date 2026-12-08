@@ -9,6 +9,12 @@ public interface ISaveProfileSource
 {
     string? ManagedProfilesRoot { get; }
     InstanceSaveProfile Read(GameInstallation installation, CancellationToken cancellationToken);
+    SaveProfileSnapshot ReadArchive(GameInstallation installation, string profile, string groupId, CancellationToken token)
+    {
+        var path = SaveGroupStore.GetArchiveDirectory(profile, groupId);
+        SaveGroupPath.DirectoryPresent(path);
+        return SaveProfileReader.Read(path, installation, token);
+    }
     bool? IsLive(string profile);
     string GetProfileDirectory(GameInstallation installation);
 }

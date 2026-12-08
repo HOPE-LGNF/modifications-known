@@ -1,0 +1,8 @@
+已知改装 / Modifications Known — 本地预览的地层素材
+
+角色加载图（36 张）来自 Casualties: Unknown 的游戏美术。此预览使用项目提供的分层合成集，为 12 个地层的 Experiment、Milky、Dune 变体，缩放并转码为 WebP。游戏美术的权利归各自权利人。
+实机截图（12 张）由社群玩家提供，沿用 HTML 设计稿中的 WebP 展示副本。截图贡献者及游戏画面的权利应分别保留。
+地层图标（12 张）来自英文社区 Wiki，提供者标记为 CC BY-SA 3.0。许可：https://creativecommons.org/licenses/by-sa/3.0/ 。公开发布前应逐张核实文件页、作者和归属。
+标题字形来自游戏中文回退字体 GNU Unifont 17.0.04 的小型子集 Layer Title Glyphs；保留原字形与命名记录。详见 Fonts/OFL.txt。
+
+上述图片不按 MK 代码的 Apache-2.0 重新许可。本地预览的素材随包提供；公开再分发前需核实游戏素材、截图授权和图标署名。

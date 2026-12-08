@@ -15,6 +15,7 @@ public sealed class UserPrivacyTests
     [InlineData("/home/alice2 /home/alice-old /home/alice.bak", "/home/alice2 /home/alice-old /home/alice.bak")]
     [InlineData("username=ALICE; author=Alice; Alice-Mod.dll", "username=***; author=Alice; Alice-Mod.dll")]
     [InlineData("user=Alice.Mod user=Alice2", "user=Alice.Mod user=Alice2")]
+    [InlineData("正在使用「ALICE」，已移除「Alice 2」。", "正在使用「***」，已移除「Alice 2」。")]
     [InlineData("用户名：Alice", "用户名：***")]
     [InlineData("Alice", "***")]
     public void MasksKnownProfileComponentsAndExplicitUserTokens(string raw, string expected) =>

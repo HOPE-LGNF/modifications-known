@@ -47,6 +47,9 @@ public partial class SettingsView : UserControl
 
         switch (_viewModel.RequestedFocus)
         {
+            case "save-cards":
+                SaveCardsSection.BringIntoView();
+                break;
             case "nxm":
                 NxmSection.BringIntoView();
                 break;

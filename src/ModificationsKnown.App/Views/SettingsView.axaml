@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:privacy="using:ModificationsKnown.App.Presentation"
+             xmlns:settings="using:ModificationsKnown.Core.Settings"
              xmlns:views="using:ModificationsKnown.App.Views"
              x:Class="ModificationsKnown.App.Views.SettingsView">
     <Grid RowDefinitions="*,Auto">
@@ -207,6 +208,46 @@
                     </StackPanel>
                     <TextBlock Text="应用运行时浏览器会复用当前窗口；应用未运行时会启动它。"
                                Classes="caption" />
+                </StackPanel>
+            </Border>
+
+            <Border Name="SaveCardsSection" Classes="card">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <TextBlock Text="存档卡片显示偏好" Classes="h2" />
+                        <views:InfoHint VerticalAlignment="Center" Label="素材来源"
+                                        Text="角色加载图来自游戏，实机截图由玩家社群提供。地层图标来自英文 Wiki（CC BY-SA 3.0），游戏中文字形采用 SIL Open Font License。" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="76,*" ColumnSpacing="10">
+                        <Label Target="{Binding #SaveArtworkPicker}" Content="地层配图" VerticalAlignment="Center" />
+                        <ComboBox Name="SaveArtworkPicker" Grid.Column="1" MinWidth="170" HorizontalAlignment="Left"
+                                  SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding SaveArtwork, Mode=TwoWay}">
+                            <ComboBoxItem Content="角色加载图" Tag="{x:Static settings:SaveCardArtwork.CharacterLoading}" />
+                            <ComboBoxItem Content="实机截图" Tag="{x:Static settings:SaveCardArtwork.Screenshot}" />
+                            <ComboBoxItem Content="地层图标" Tag="{x:Static settings:SaveCardArtwork.LayerIcon}" />
+                        </ComboBox>
+                    </Grid>
+                    <Grid ColumnDefinitions="76,*" ColumnSpacing="10" IsVisible="{Binding ShowSaveCharacterPicker}">
+                        <Label Target="{Binding #SaveCharacterPicker}" Content="预览角色" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <ComboBox Name="SaveCharacterPicker" MinWidth="170" HorizontalAlignment="Left"
+                                      SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding SaveCharacter, Mode=TwoWay}">
+                                <ComboBoxItem Content="随存档角色" Tag="{x:Static settings:SaveCardCharacter.Automatic}" />
+                                <ComboBoxItem Content="Experiment" Tag="{x:Static settings:SaveCardCharacter.Experiment}" />
+                                <ComboBoxItem Content="Milky" Tag="{x:Static settings:SaveCardCharacter.Milky}" />
+                                <ComboBoxItem Content="Dune" Tag="{x:Static settings:SaveCardCharacter.Dune}" />
+                            </ComboBox>
+                            <TextBlock Classes="caption" TextWrapping="Wrap" Text="随存档角色选图时，未知角色使用实机截图。手动选择只更改卡片配图。" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnDefinitions="76,*" ColumnSpacing="10">
+                        <Label Target="{Binding #SaveFontPicker}" Content="层名字体" VerticalAlignment="Center" />
+                        <ComboBox Name="SaveFontPicker" Grid.Column="1" MinWidth="170" HorizontalAlignment="Left"
+                                  SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding SaveFont, Mode=TwoWay}">
+                            <ComboBoxItem Content="游戏中文字形" Tag="{x:Static settings:SaveLayerFont.Game}" />
+                            <ComboBoxItem Content="MK 界面字体" Tag="{x:Static settings:SaveLayerFont.Interface}" />
+                        </ComboBox>
+                    </Grid>
                 </StackPanel>
             </Border>
 

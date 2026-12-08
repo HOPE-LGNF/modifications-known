@@ -79,10 +79,10 @@ public sealed class SavesViewModelTests
             var game = Game(KnownGameProfiles.Full);
             shell.Game.Installations.Add(game);
             var source = new Source(_ => new(profile.FullName, false, new("正式版", [], "", true)));
-            var dialogs = new RetargetingDialog(() => source.Live = true);
+            var dialogs = new SavePageDialogs(() => source.Live = true);
             var page = new SavesViewModel(shell, source, dialogs, new FakeFilePickerService(), new FakeAppLogger(), monitor);
             await page.OnActivatedAsync();
-            await Assert.Single(page.Instances).ArchiveCommand.ExecuteAsync(null);
+            await Assert.Single(page.Instances).CreateCommand.ExecuteAsync(null);
             Assert.True(dialogs.Confirmed);
             Assert.True(File.Exists(marker));
             Assert.Equal(StatusKind.Warning, shell.LastStatusKind);
@@ -104,41 +104,78 @@ public sealed class SavesViewModelTests
             var game = Game(KnownGameProfiles.Full);
             shell.Game.Installations.Add(game);
             var source = new Source(_ => new(profile.FullName, false, SaveProfileReader.Read(profile.FullName, game)));
-            var page = new SavesViewModel(shell, source, new RetargetingDialog(() => { }), new FakeFilePickerService(), new FakeAppLogger(), monitor);
+            var page = new SavesViewModel(shell, source, new SavePageDialogs(() => { }), new FakeFilePickerService(), new FakeAppLogger(), monitor);
             await page.OnActivatedAsync();
             await page.Instances[0].CreateCommand.ExecuteAsync(null);
             Assert.Equal(new[] { "默认组", "新组" }, page.Instances[0].Groups.Select(g => g.Name));
             Assert.True(page.Instances[0].Groups[0].IsActive);
+            Assert.Equal("新组", page.Instances[0].SelectedSaveGroup?.Name);
+            await page.Instances[0].PreviewTask;
+            Assert.True(page.Instances[0].SelectedSaveGroup!.IsEmpty);
+            await page.RefreshCommand.ExecuteAsync(null);
+            Assert.Equal("已刷新，所选组共 0 个存档文件。", shell.LastStatus);
+            var archive = SaveGroupStore.GetArchiveDirectory(profile.FullName, page.Instances[0].SelectedSaveGroup!.Id);
+            File.WriteAllText(archive, "unreadable archive directory fixture");
+            await page.RefreshCommand.ExecuteAsync(null);
+            Assert.Equal(StatusKind.Warning, shell.LastStatusKind);
+            Assert.Contains("无法读取", page.Instances[0].SelectedSaveGroup?.Notice);
             Assert.Equal("original", File.ReadAllText(save));
         }
         finally { root.Delete(true); }
     }
 
     [AvaloniaFact]
-    public async Task ArchivingReportsTheCreatedGroupWhenSwitchingIsBlocked()
+    public async Task RenamingAndRemovingThePreviewGroupPreservesItsSnapshotForRecovery()
     {
-        var root = Directory.CreateTempSubdirectory("mk-archive-conflict-");
+        var root = Directory.CreateTempSubdirectory("mk-archive-group-");
         try
         {
             var profile = root.CreateSubdirectory("profile").FullName;
             var store = new SaveGroupStore();
-            store.Create(profile, "已有组");
-            var archive = Directory.CreateDirectory(Path.Combine(SaveGroupStore.GetStorageDirectory(profile), "default"));
-            File.WriteAllText(Path.Combine(archive.FullName, "save.sv"), "archive conflict");
-            File.WriteAllText(Path.Combine(profile, "save.sv"), "original");
+            var id = store.Create(profile, "旧组").Groups[^1].Id;
+            store.Switch(profile, id);
+            File.WriteAllText(Path.Combine(profile, "slot_3.sv"), "historical");
+            store.Switch(profile, "default");
+            File.WriteAllText(Path.Combine(profile, "save.sv"), "active");
             var shell = new FakeAppShell(new FakeAppSettingsService());
             using var monitor = new GameProcessMonitor(shell.Game);
             var game = Game(KnownGameProfiles.Full);
             shell.Game.Installations.Add(game);
             var source = new Source(_ => new(profile, false, SaveProfileReader.Read(profile, game)));
-            var page = new SavesViewModel(shell, source, new RetargetingDialog(() => { }), new FakeFilePickerService(), new FakeAppLogger(), monitor);
+            var dialogs = new SavePageDialogs();
+            var backup = root.CreateSubdirectory("backup");
+            var picker = new FakeFilePickerService { BackupFolder = backup.FullName };
+            var page = new SavesViewModel(shell, source, dialogs, picker, new FakeAppLogger(), monitor);
+            SaveInstanceItem Row() => Assert.Single(page.Instances);
             await page.OnActivatedAsync();
-            await page.Instances[0].ArchiveCommand.ExecuteAsync(null);
-            Assert.Equal(StatusKind.Warning, shell.LastStatusKind);
-            Assert.Contains("新组「新组」已创建", shell.LastStatus);
-            Assert.Contains("切换到此组", shell.LastStatus);
-            Assert.Contains(page.Instances[0].Groups, group => group.Name == "新组" && !group.IsActive);
-            Assert.Equal("original", File.ReadAllText(Path.Combine(profile, "save.sv")));
+            Assert.False(Row().RenameSaveGroupCommand.CanExecute(null));
+            Assert.False(Row().DeleteSaveGroupCommand.CanExecute(null));
+            Row().SelectedSaveGroup = Row().Groups.Single(g => g.Id == id);
+            await Row().PreviewTask;
+            Assert.Equal("slot_3.sv", Assert.Single(Row().SelectedSaveGroup!.Files).RelativePath);
+            await Row().RenameSaveGroupCommand.ExecuteAsync(null);
+            Assert.Equal("新组", Row().SelectedSaveGroup?.Name);
+            dialogs.Confirm = false;
+            await Row().OpenCommand.ExecuteAsync(null);
+            Assert.Contains("正在使用「默认组」", dialogs.Message);
+            await Row().BackupCommand.ExecuteAsync(null);
+            Assert.Contains("正在使用的「默认组」", dialogs.Message);
+            await Row().DeleteSaveGroupCommand.ExecuteAsync(null);
+            Assert.Equal(2, store.List(profile).Groups.Count);
+            dialogs.Confirm = true;
+            await Row().BackupCommand.ExecuteAsync(null);
+            var copied = Assert.Single(backup.EnumerateFiles("*", SearchOption.AllDirectories));
+            Assert.Equal("save.sv", copied.Name);
+            Assert.Equal("active", File.ReadAllText(copied.FullName));
+            await Row().DeleteSaveGroupCommand.ExecuteAsync(null);
+            Assert.True(Row().HasArchivedGroups);
+            Assert.Equal("默认组 · 使用中", Row().SelectedSaveGroup?.DisplayName);
+            await Row().RestoreArchivedGroupCommand.ExecuteAsync(null);
+            await Row().PreviewTask;
+            Assert.False(Row().HasArchivedGroups);
+            Assert.Equal(id, Row().SelectedSaveGroup?.Id);
+            Assert.Equal("slot_3.sv", Assert.Single(Row().SelectedSaveGroup!.Files).RelativePath);
+            Assert.Equal("active", File.ReadAllText(Path.Combine(profile, "save.sv")));
         }
         finally { root.Delete(true); }
     }
@@ -176,7 +213,8 @@ public sealed class SavesViewModelTests
             var page = new SavesViewModel(shell, source, null!, new FakeFilePickerService(), new FakeAppLogger(), monitor);
             await page.OnActivatedAsync();
             Assert.False(page.Instances[0].IsRunning);
-            await page.Instances[0].Groups.Single(g => g.Name == "另一组").SwitchCommand.ExecuteAsync(null);
+            page.Instances[0].SelectedSaveGroup = page.Instances[0].Groups.Single(g => g.Name == "另一组");
+            await page.Instances[0].UseSelectedSaveGroupCommand.ExecuteAsync(null);
             Assert.Contains("游戏正在运行", shell.LastStatus);
             Assert.Equal("default", store.List(profile).ActiveId);
         }
@@ -184,7 +222,7 @@ public sealed class SavesViewModelTests
     }
 
     [AvaloniaFact]
-    public async Task LinkedProfileParentPreventsArchiveBeforePrompt()
+    public async Task LinkedProfileParentPreventsCreationBeforePrompt()
     {
         if (OperatingSystem.IsWindows()) return; // Creating symlinks may need developer mode or elevation.
         var root = Directory.CreateTempSubdirectory("mk-linked-profile-");
@@ -199,17 +237,18 @@ public sealed class SavesViewModelTests
             using var monitor = new GameProcessMonitor(shell.Game);
             shell.Game.Installations.Add(Game(KnownGameProfiles.Demo));
             var source = new Source(_ => new(alias, false, new("试玩版", [], "", true)));
-            var dialog = new RetargetingDialog(() => { });
+            var dialog = new SavePageDialogs(() => { });
             var page = new SavesViewModel(shell, source, dialog, new FakeFilePickerService(), new FakeAppLogger(), monitor);
             await page.OnActivatedAsync();
-            await Assert.Single(page.Instances).ArchiveCommand.ExecuteAsync(null);
+            await Assert.Single(page.Instances).CreateCommand.ExecuteAsync(null);
             Assert.False(dialog.Confirmed);
             Assert.True(Directory.Exists(profile.FullName));
         }
         finally { root.Delete(recursive: true); }
     }
 
-    private static GameInstallation Game(GameProfile edition) => new(edition, Path.Combine(Path.GetTempPath(), edition.Id), null, false, false);
+    private static GameInstallation Game(GameProfile edition) =>
+        new(edition, Path.Combine(Path.GetTempPath(), "mk-save-game-" + Guid.NewGuid().ToString("N"), edition.Id), null, false, false);
 
     private sealed class Source(Func<GameInstallation, InstanceSaveProfile> read) : ISaveProfileSource
     {
@@ -219,23 +258,30 @@ public sealed class SavesViewModelTests
         public bool? IsLive(string profile) => Live;
         public string GetProfileDirectory(GameInstallation installation) => read(installation).Path;
     }
+}
 
-    private sealed class RetargetingDialog(Action retarget) : IUserDialogService
+internal sealed class SavePageDialogs(Action? retarget = null) : IUserDialogService
+{
+    public bool Confirmed { get; private set; }
+    public bool Confirm { get; set; } = true;
+    public string Message { get; private set; } = string.Empty;
+    public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
     {
-        public bool Confirmed { get; private set; }
-        public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消") => throw new NotSupportedException();
-        public Task<bool> ConfirmDangerAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", string? warning = null) => throw new NotSupportedException();
-        public Task AlertAsync(string title, string message, string closeText = "知道了") => throw new NotSupportedException();
-        public Task<string?> PromptAsync(string title, string message, string initialValue = "", string watermark = "名称")
-        {
-            Confirmed = true;
-            retarget();
-            return Task.FromResult<string?>("新组");
-        }
-        public Task<NexusMatch?> PickNexusMatchAsync(string gameDomain, string suggestedName) => throw new NotSupportedException();
-        public Task<UpdateModChoice?> ConfirmUpdateAsync(string title, string message, bool showBackupOption = true) => throw new NotSupportedException();
-        public Task<bool> PromptNxmAsync() => throw new NotSupportedException();
-        public Task<bool> ConfirmBepInExUninstallAsync(GameInstallation installation) => throw new NotSupportedException();
-        public Task<InstanceDeletionPlan?> PickInstanceDeletionAsync(GameInstallation installation, IReadOnlyList<InstanceSaveFile> saves, string profileDirectory, string suggestedTarget) => throw new NotSupportedException();
+        Message = message;
+        return Task.FromResult(Confirm);
     }
+    public Task<bool> ConfirmDangerAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", string? warning = null) => ConfirmAsync(title, message, confirmText, cancelText);
+    public Task AlertAsync(string title, string message, string closeText = "知道了") => throw new NotSupportedException();
+    public Task<string?> PromptAsync(string title, string message, string initialValue = "", string watermark = "名称")
+    {
+        Confirmed = true;
+        Message = message;
+        retarget?.Invoke();
+        return Task.FromResult<string?>("新组");
+    }
+    public Task<NexusMatch?> PickNexusMatchAsync(string gameDomain, string suggestedName) => throw new NotSupportedException();
+    public Task<UpdateModChoice?> ConfirmUpdateAsync(string title, string message, bool showBackupOption = true) => throw new NotSupportedException();
+    public Task<bool> PromptNxmAsync() => throw new NotSupportedException();
+    public Task<bool> ConfirmBepInExUninstallAsync(GameInstallation installation) => throw new NotSupportedException();
+    public Task<InstanceDeletionPlan?> PickInstanceDeletionAsync(GameInstallation installation, IReadOnlyList<InstanceSaveFile> saves, string profileDirectory, string suggestedTarget) => throw new NotSupportedException();
 }

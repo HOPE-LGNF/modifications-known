@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:ModificationsKnown.App.Views"
              xmlns:privacy="using:ModificationsKnown.App.Presentation"
              x:Class="ModificationsKnown.App.Views.SavesView">
     <UserControl.Styles>
@@ -18,13 +19,12 @@
         <Style Selector="Border.tag.current TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
         </Style>
-        <Style Selector="Border.save-card">
-            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Padding" Value="11,9" />
-            <Setter Property="Margin" Value="0,5,0,0" />
+        <Style Selector="Button.save-action">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Padding" Value="10,5" />
+        </Style>
+        <Style Selector="Button.save-action TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
         </Style>
     </UserControl.Styles>
 
@@ -35,9 +35,12 @@
                 <TextBlock Text="顶栏选中的实例显示在最前。游戏存档链接在启动时连接到对应实例。"
                            Classes="muted" FontSize="12" TextWrapping="Wrap" />
             </StackPanel>
-            <Button Grid.Column="1" Classes="Primary" Content="刷新" Command="{Binding RefreshCommand}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button Classes="Ghost" Content="{Binding DensityButtonText}" Command="{Binding ToggleDensityCommand}" />
+                <Button Classes="Primary" Content="刷新" Command="{Binding RefreshCommand}" />
+            </StackPanel>
         </Grid>
-        <ProgressBar Grid.Row="1" Height="3" IsIndeterminate="True" IsVisible="{Binding IsRefreshing}" />
+        <ProgressBar AutomationProperties.Name="正在刷新" Grid.Row="1" Height="3" IsIndeterminate="True" IsVisible="{Binding IsRefreshing}" />
         <ScrollViewer x:Name="InstancesScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
                 <TextBlock Text="{privacy:PrivateText EmptyMessage}" Classes="muted" TextWrapping="Wrap"
@@ -72,59 +75,99 @@
                                                IsVisible="{Binding Notice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                     <Button Content="恢复未完成的切换" Command="{Binding RecoverCommand}"
                                             IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" IsVisible="{Binding NeedsRecovery}" />
-                                    <WrapPanel IsVisible="{Binding HasGroups}">
-                                        <Button Content="新建组…" Command="{Binding CreateCommand}" Margin="0,0,6,4"
-                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                                        <Button Classes="Ghost" Content="归档并新建…" Command="{Binding ArchiveCommand}" Margin="0,0,6,4"
-                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" ToolTip.Tip="切换到新的空组，旧组可随时切回" />
-                                        <Button Classes="Ghost" Content="打开目录" Command="{Binding OpenCommand}" Margin="0,0,6,4" />
-                                        <Button Classes="Ghost" Content="备份工作目录…" Command="{Binding BackupCommand}" Margin="0,0,0,4"
-                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" ToolTip.Tip="备份当前组与实例公共配置" />
-                                    </WrapPanel>
-                                    <ItemsControl ItemsSource="{Binding Groups}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,5">
-                                                    <StackPanel Spacing="3">
-                                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                                                            <TextBlock Text="{privacy:PrivateText Name}" FontSize="13" FontWeight="SemiBold"
-                                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                            <Border Grid.Column="1" Classes="tag current" IsVisible="{Binding IsActive}">
-                                                                <TextBlock Text="当前组" />
-                                                            </Border>
-                                                            <TextBlock Grid.Column="2" Classes="caption" Text="{Binding CountLabel}"
-                                                                       VerticalAlignment="Center" IsVisible="{Binding IsActive}" />
-                                                            <Button Grid.Column="2" Content="切换到此组" Padding="10,4" FontSize="12" Classes="Ghost"
-                                                                    Command="{Binding SwitchCommand}" IsVisible="{Binding !IsActive}"
-                                                                    IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                                                        </Grid>
-                                                        <ItemsControl ItemsSource="{Binding Files}">
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <Border Classes="save-card">
-                                                                        <StackPanel Spacing="4">
-                                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                                                <TextBlock Text="{Binding Format}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                                                <TextBlock Grid.Column="1" Text="{Binding SizeLabel}" Classes="caption" FontSize="11" />
-                                                                            </Grid>
-                                                                            <TextBlock Text="{privacy:PrivateText Detail}" FontSize="12" TextWrapping="Wrap"
-                                                                                       IsVisible="{Binding Detail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                                                <TextBlock Text="{privacy:PrivateText RelativePath, SavePath=True}" Classes="mono" FontSize="11"
-                                                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                                                <TextBlock Grid.Column="1" Text="{Binding UpdatedLabel}" Classes="caption" FontSize="11" />
-                                                                            </Grid>
-                                                                        </StackPanel>
-                                                                    </Border>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
-                                                        <TextBlock Text="此组暂无存档。" IsVisible="{Binding IsEmpty}" Classes="caption" />
+                                    <Border IsVisible="{Binding HasGroups}" BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1" CornerRadius="10" Padding="12,9">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <WrapPanel ItemSpacing="12" LineSpacing="6" VerticalAlignment="Center">
+                                                <TextBlock Classes="muted" Text="存档组" VerticalAlignment="Center" />
+                                                <ComboBox Width="220" AutomationProperties.Name="存档组" ItemsSource="{Binding Groups}"
+                                                          SelectedItem="{Binding SelectedSaveGroup, Mode=TwoWay}">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid ColumnDefinitions="*,Auto">
+                                                                <TextBlock Text="{privacy:PrivateText Name}" TextTrimming="CharacterEllipsis"
+                                                                           ToolTip.Tip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                                                <TextBlock Grid.Column="1" Text=" · 使用中" IsVisible="{Binding IsActive}" />
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <Border Classes="tag current" Padding="12,6" CornerRadius="7" IsVisible="{Binding SelectedSaveGroup.IsActive}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" />
+                                                        <TextBlock Text="使用中" FontWeight="SemiBold" FontSize="13" />
                                                     </StackPanel>
                                                 </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                                <Button Content="切换到此组" IsVisible="{Binding !SelectedSaveGroup.IsActive}"
+                                                        Command="{Binding UseSelectedSaveGroupCommand}" Click="OnApplyGroupClick" VerticalAlignment="Center"
+                                                        Padding="16,6" Background="Transparent" FontWeight="SemiBold"
+                                                        IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        Foreground="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource AccentBrush}" />
+                                                <TextBlock Classes="caption" Text="{Binding SelectedSaveGroup.CountLabel}" VerticalAlignment="Center" />
+                                            </WrapPanel>
+                                            <Button Grid.Column="1" Classes="Ghost" Content="⋮ 更多操作" Padding="10,5"
+                                                    AutomationProperties.Name="存档组更多操作" VerticalAlignment="Center"
+                                                    IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                                                <Button.Flyout>
+                                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                        <MenuItem Header="新建存档组…" Command="{Binding CreateCommand}" />
+                                                        <MenuItem Header="重命名所选组…" Command="{Binding RenameSaveGroupCommand}"
+                                                                  ToolTip.Tip="{Binding SelectedSaveGroup.RenameToolTip}" ToolTip.ShowOnDisabled="True"
+                                                                  AutomationProperties.HelpText="{Binding SelectedSaveGroup.RenameToolTip}" />
+                                                        <Separator />
+                                                        <MenuItem Header="删除所选组…" Command="{Binding DeleteSaveGroupCommand}"
+                                                                  ToolTip.Tip="{Binding SelectedSaveGroup.DeleteToolTip}" ToolTip.ShowOnDisabled="True"
+                                                                  AutomationProperties.HelpText="{Binding SelectedSaveGroup.DeleteToolTip}" Foreground="{DynamicResource DangerBrush}" />
+                                                        <MenuItem Header="恢复上次移除的组…" Command="{Binding RestoreArchivedGroupCommand}"
+                                                                  IsVisible="{Binding HasArchivedGroups}" />
+                                                    </MenuFlyout>
+                                                </Button.Flyout>
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                    <WrapPanel IsVisible="{Binding HasGroups}" ItemSpacing="6">
+                                        <Button Classes="Ghost save-action" AutomationProperties.Name="打开目录" Command="{Binding OpenCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Viewbox Width="16" Height="16">
+                                                    <Path Width="24" Height="24" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.7"
+                                                          Data="M3,7 V5.5 A1.5,1.5 0 0 1 4.5,4 H9.5 L12,7 H19.5 A1.5,1.5 0 0 1 21,8.5 V18.5 A1.5,1.5 0 0 1 19.5,20 H4.5 A1.5,1.5 0 0 1 3,18.5 Z" />
+                                                </Viewbox>
+                                                <TextBlock Text="打开目录" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Classes="Ghost save-action" AutomationProperties.Name="备份当前组与配置…" Command="{Binding BackupCommand}"
+                                                IsEnabled="{Binding !DataContext.AnyRunning, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                ToolTip.Tip="复制当前组存档和本实例的公共文件；其他存档组需另行备份。">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Viewbox Width="16" Height="16">
+                                                    <Path Width="24" Height="24" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.7"
+                                                          Data="M12,3 V14 M8,10 L12,14 L16,10 M4,15 V20 H20 V15" />
+                                                </Viewbox>
+                                                <TextBlock Text="备份当前组与配置…" />
+                                            </StackPanel>
+                                        </Button>
+                                    </WrapPanel>
+                                    <Border IsVisible="{Binding HasGroups}" BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="0,1,0,0" Padding="0,8,0,5">
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Classes="caption" Text="{privacy:PrivateText SelectedSaveGroup.Notice}" TextWrapping="Wrap"
+                                                       IsVisible="{Binding SelectedSaveGroup.Notice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                            <ItemsControl ItemsSource="{Binding SelectedSaveGroup.Files}">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <views:SaveCardPanel IsCompact="{Binding DataContext.IsCompactList, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <views:SaveLayerCard IsCompact="{Binding DataContext.IsCompactList, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                             Preferences="{Binding DataContext.CardPreferences, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock Classes="caption" Text="此组暂无存档。" IsVisible="{Binding SelectedSaveGroup.IsEmpty}" />
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Border>
                         </DataTemplate>

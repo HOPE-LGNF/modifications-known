@@ -8,4 +8,8 @@ This product includes software developed by third parties:
 - SharpCompress — MIT License — https://github.com/adamhathcock/sharpcompress
 - .NET — MIT License — https://dotnet.microsoft.com/
 
-The project is licensed under the Apache License, Version 2.0. See LICENSE.
+The MK code is licensed under the Apache License, Version 2.0. See LICENSE.
+
+The save card artwork is third-party material. See
+src/ModificationsKnown.App/Assets/SaveLayers/ATTRIBUTION.txt for its sources,
+and Fonts/OFL.txt in that directory for the Layer Title Glyphs font license.

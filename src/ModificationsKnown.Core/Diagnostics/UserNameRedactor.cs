@@ -23,11 +23,12 @@ public sealed class UserNameRedactor
             .Select(ProfilePattern).ToArray();
 
         // A bare name is ambiguous in a mod title, filename or author credit. Match an
-        // entire field or a labelled account token; keep punctuation that belongs to names.
+        // entire field (including quoted UI fields) or a labelled account token.
         if (!string.IsNullOrWhiteSpace(userName))
         {
             var name = "(?<identity>" + Regex.Escape(userName) + ")";
             _userToken = new Regex(@"(?<prefix>^\s*)" + name + @"(?=\s*$)|"
+                + @"(?<=「)" + name + @"(?=」)|"
                 + @"(?<prefix>(?<![\w])(?:username|user|用户名|用户)\s*[:=：]\s*[""']?)"
                 + name + @"(?=$|[\s,;""'，；。)\]])", Options);
         }
@@ -40,7 +41,7 @@ public sealed class UserNameRedactor
         var windows = profile.Length > 1 && profile[1] == ':' || profile.StartsWith("//", StringComparison.Ordinal);
         var boundary = windows ? @"(?<![\da-zA-Z])" : @"(?<![\w./\\-])";
         return new Regex(boundary + "(?<prefix>" + parent + ")(?<identity>" + Regex.Escape(profile[(split + 1)..]) + ")"
-            + @"(?=$|[\\/""'\r\n，。；）]|[.,;:!?)](?=\s|$)|\s+(?:$|->|→|—|--))", windows ? Options : RegexOptions.CultureInvariant);
+            + @"(?=$|[\\/""'\r\n，。；）」]|[.,;:!?)](?=\s|$)|\s+(?:$|->|→|—|--))", windows ? Options : RegexOptions.CultureInvariant);
     }
 
     /// <summary>Applies an edit to the original value. A mask is one indivisible token. An edit

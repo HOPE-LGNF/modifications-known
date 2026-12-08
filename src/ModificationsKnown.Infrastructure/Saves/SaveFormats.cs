@@ -15,14 +15,19 @@ internal sealed class SaveFormats
     private readonly SaveBuild _build;
     private readonly CancellationToken _token;
     private readonly Dictionary<string, SaveProfileFile> _files = new(StringComparer.OrdinalIgnoreCase);
-    private string? _slotSummary;
+    private readonly Dictionary<string, Lazy<SessionHeader>> _headers = new();
 
     public SaveFormats(string profile, SaveBuild build, IReadOnlyList<SaveProfileFile> files, CancellationToken token)
     {
         _budget = new(profile, token);
         _build = build;
         _token = token;
-        foreach (var file in files) _files.TryAdd(file.RelativePath, file);
+        foreach (var file in files)
+        {
+            _files.TryAdd(file.RelativePath, file);
+            if (SaveFileClassifier.Classify(file.RelativePath) == SaveFileKind.SessionHeader)
+                _headers.TryAdd(Path.GetDirectoryName(file.RelativePath)!, new(() => ReadHeader(file)));
+        }
     }
 
     public SaveProfileFile Describe(SaveProfileFile file, SaveFileKind kind)
@@ -41,7 +46,8 @@ internal sealed class SaveFormats
         var name = file.RelativePath;
         var stem = Path.GetFileNameWithoutExtension(name);
         var detail = new RunDetails();
-        var notes = new List<string>();
+        bool? vanillaSpawn = null;
+        int? metaIndex = null;
         string? kind = null;
         var hasMeta = false;
         foreach (var path in new[] { name + ".meta", stem + ".meta" })
@@ -50,27 +56,39 @@ internal sealed class SaveFormats
             hasMeta = true;
             var error = ReadObject(meta, false, root =>
             {
-                detail.Layer = NonnegativeInt(root, "BiomeIndex");
+                var timestamp = Text(root, "Timestamp");
+                kind = Text(root, "SaveKind");
+                metaIndex = NonnegativeInt(root, "BiomeIndex");
+                vanillaSpawn = Boolean(root, "UseVanillaLayerSpawn");
                 detail.Seconds = Seconds(root, "IGTSeconds");
                 detail.Seed = Integer(root, "SeedValue");
-                var timestamp = Text(root, "Timestamp");
                 if (timestamp?.Length <= 80 && DateTimeOffset.TryParse(timestamp, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out var saved))
                     detail.Saved = saved.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-                kind = Text(root, "SaveKind");
                 if (kind == null && Field(root, "SavedDuringMultiplayer").ValueKind == JsonValueKind.True) kind = "Multiplayer";
             });
             if (error is null) break;
-            notes.Add("元数据" + error);
+            detail.Extras.Add(new("元数据", error));
         }
-        var format = slot ? (Eq(name, "autosave.sv") ? "QoL Unknown · 自动存档" : "QoL Unknown · 槽位")
+        var format = slot ? (Eq(name, "autosave.sv") ? "QoL Unknown · 自动存档" : $"QoL Unknown · 槽位 {int.Parse(stem.AsSpan(5), CultureInfo.InvariantCulture)}")
             : hasMeta ? "QoL Unknown · 当前存档" : "当前单人存档";
         var client = _files.GetValueOrDefault(stem + ".client.json");
+        var isClient = client is not null || kind == "MultiplayerClientInventory";
         var host = _files.ContainsKey(Path.Combine(stem + ".mp", "save.sv")) || _files.ContainsKey(Path.Combine(stem + ".mp", "mp_rules.json"));
-        if (client is not null || kind == "MultiplayerClientInventory") format = "QoL Unknown / Together · 客户端槽位";
-        else if (host || kind == "MultiplayerHostBundle") format = "QoL Unknown / Together · 房主槽位";
-        else if (kind == "Multiplayer") format = "QoL Unknown · 联机槽位";
-        var mayInfer = _build.IsSingleCharacterDemo && client is null && !host && (kind is null or "Singleplayer") && notes.Count == 0;
+        if (isClient) detail.Extras.Add(new("联机类型", "Together · 客户端库存"));
+        else if (host || kind == "MultiplayerHostBundle") detail.Extras.Add(new("联机类型", "Together · 房主存档"));
+        else if (kind == "Multiplayer") detail.Extras.Add(new("联机类型", "联机存档"));
+        var mayInfer = _build.IsSingleCharacterDemo && !isClient && !host && (kind is null or "Singleplayer") && detail.Extras.Count == 0;
         var failure = ReadObject(file, true, root => ApplyBody(root, detail, mayInfer));
+        // QoL records the live world depth for a checkpoint and the destination depth during a transition.
+        // Both fields must come from the metadata; a body biome has different save-time offsets.
+        if (isClient) detail.StoredIndex = null;
+        else if (metaIndex is { } index)
+        {
+            detail.StoredIndex = index;
+            if (vanillaSpawn is bool spawn) detail.SetLayer(index, spawn ? SaveLayerMeaning.Resume : SaveLayerMeaning.Current);
+        }
+        else if (!slot && !hasMeta && detail.StoredIndex is { } vanillaIndex)
+            detail.SetLayer(vanillaIndex, SaveLayerMeaning.Resume);
         if (client is not null)
         {
             int count = 0;
@@ -79,48 +97,63 @@ internal sealed class SaveFormats
                 if (Field(root, "items") is not { ValueKind: JsonValueKind.Array } items) throw new InvalidDataException();
                 count = items.GetArrayLength();
             });
-            notes.Add(error is null ? $"背包物品 {count}" : "背包" + error);
+            detail.Extras.Add(error is null ? new("背包物品", count.ToString()) : new("背包", error));
         }
-        if (failure is not null) notes.Add("正文" + failure);
-        if (slot && _files.TryGetValue("qol_slots.json", out var registry)) notes.Add(_slotSummary ??= ReadSlotSummary(registry));
-        return file with { Format = format, Detail = detail.Describe(notes) };
-    }
-
-    private string ReadSlotSummary(SaveProfileFile registry)
-    {
-        var slots = new HashSet<int>();
-        var error = ReadObject(registry, false, root =>
-        {
-            if (Field(root, "Slots") is not { ValueKind: JsonValueKind.Array } array) throw new InvalidDataException();
-            foreach (var item in array.EnumerateArray())
-                if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var n) && n > 0) slots.Add(n);
-        });
-        return error is null ? $"登记槽位 {slots.Count} · 已有存档 {slots.Count(n => _files.ContainsKey($"slot_{n}.sv"))}" : "槽位清单" + error;
+        if (failure is not null) detail.Extras.Add(new("正文", failure));
+        return detail.Describe(file, format);
     }
 
     private SaveProfileFile Together(SaveProfileFile file, bool world)
     {
         var first = file.RelativePath.Split(Path.DirectorySeparatorChar)[0];
         var prefix = SaveFileClassifier.IsBundle(first) ? "QoL Unknown / Together" : "Together";
-        var detail = new RunDetails { StoredLayer = true };
-        var notes = new List<string>();
+        var detail = new RunDetails();
         var failure = ReadObject(file, true, root => ApplyBody(root, detail, false));
-        if (failure is not null) notes.Add("正文" + failure);
+        if (failure is not null) detail.Extras.Add(new("正文", failure));
         var directory = Path.GetDirectoryName(file.RelativePath)!;
-        if (world && _files.TryGetValue(Path.Combine(directory, "mp_rules.json"), out var header))
+        if (!world) directory = Path.GetDirectoryName(directory)!;
+        if (_headers.TryGetValue(directory, out var session))
         {
-            var error = ReadObject(header, false, root =>
+            var header = session.Value;
+            if (detail.StoredIndex is { } stored && header.MidLevel is bool midLevel)
             {
-                if (VersionText(root, "MPVERSION") is { } mod) notes.Add("Together " + mod);
-                if (VersionText(root, "GAMEVERSION") is { } game) notes.Add("游戏 " + game);
-                if (Field(root, "LEVEL").ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    notes.Add(Field(root, "LEVEL").GetBoolean() ? "层内保存" : "换层保存");
-                if (Field(root, "PLRPOS") is { ValueKind: JsonValueKind.Object } players)
-                    notes.Add($"记录玩家 {players.EnumerateObject().Count()}");
-            });
-            if (error is not null) notes.Add("联机存档头" + error);
+                // Together TryPeekMpWorldState accepts either the world body or a player's fallback body.
+                var depth = midLevel ? stored : Math.Max(0, stored - 1);
+                detail.SetLayer(depth, midLevel ? SaveLayerMeaning.Current : SaveLayerMeaning.Resume);
+            }
+            if (world)
+            {
+                detail.Extras.AddRange(header.Facts);
+                // TransferArchive.BuildSaved copied the old host's root because the recipient had no personal save.
+                if (header.FreshHost)
+                {
+                    detail.Character = null;
+                    detail.CharacterLabel = "角色未知";
+                }
+            }
         }
-        return file with { Format = prefix + (world ? " · 世界存档" : " · 玩家存档"), Detail = detail.Describe(notes) };
+        return detail.Describe(file, prefix + (world ? " · 世界存档" : " · 玩家存档"), world);
+    }
+
+    private sealed record SessionHeader(bool? MidLevel, bool FreshHost, IReadOnlyList<SaveCardFact> Facts);
+
+    private SessionHeader ReadHeader(SaveProfileFile file)
+    {
+        bool? midLevel = null;
+        var freshHost = false;
+        var facts = new List<SaveCardFact>();
+        var error = ReadObject(file, false, root =>
+        {
+            freshHost = root.TryGetProperty("TRANSFER_FRESH_HOST", out _);
+            if (VersionText(root, "MPVERSION") is { } mod) facts.Add(new("Together", mod));
+            if (VersionText(root, "GAMEVERSION") is { } game) facts.Add(new("游戏", game));
+            midLevel = Boolean(root, "LEVEL");
+            if (midLevel is bool mid) facts.Add(new("保存方式", mid ? "层内保存" : "换层保存"));
+            if (Field(root, "PLRPOS") is { ValueKind: JsonValueKind.Object } players)
+                facts.Add(new("玩家位置记录", players.EnumerateObject().Count().ToString()));
+        });
+        if (error is not null) facts.Add(new("联机存档头", error));
+        return new(midLevel, freshHost, facts);
     }
 
     private string? ReadObject(SaveProfileFile file, bool gzip, Action<JsonElement> apply)
@@ -144,17 +177,18 @@ internal sealed class SaveFormats
         var runtime = Seconds(root, "runTime");
         var hasCharacter = root.TryGetProperty("character", out _);
         if (layer is null && runtime is null && !hasCharacter) throw new InvalidDataException();
-        details.Layer ??= layer;
+        details.StoredIndex = layer;
         details.Seconds ??= runtime;
         // A custom species can reuse a vanilla character index (Together stamps ggSpecies/ggSpeciesSlot).
-        if (HasSpeciesMarker(root) || Field(root, "body") is { ValueKind: JsonValueKind.Object } body && HasSpeciesMarker(body))
-            details.Character = "角色未知";
-        else details.Character = Integer(root, "character") switch
+        var custom = HasSpeciesMarker(root) || Field(root, "body") is { ValueKind: JsonValueKind.Object } body && HasSpeciesMarker(body);
+        if (!custom)
+            details.Character = Integer(root, "character") switch { 0 => "Experiment", 1 => "Milky", 2 => "Dune", _ => null };
+        if (!custom && !hasCharacter && mayInferDemo && HasDemoLayout(root, layer, runtime))
         {
-            0 => "Experiment", 1 => "Milky", 2 => "Dune",
-            _ when !hasCharacter && mayInferDemo && HasDemoLayout(root, layer, runtime) => "Experiment（推断：单角色 Demo）",
-            _ => "角色未知"
-        };
+            details.Character = "Experiment";
+            details.CharacterLabel = "Experiment（推断：单角色 Demo）";
+        }
+        else details.CharacterLabel = details.Character ?? "角色未知";
     }
 
     private static bool HasSpeciesMarker(JsonElement element) => element.EnumerateObject().Any(p =>
@@ -178,27 +212,36 @@ internal sealed class SaveFormats
 
     private sealed class RunDetails
     {
-        public int? Layer;
+        public int? StoredIndex;
         public double? Seconds;
         public int? Seed;
         public string? Character;
+        public string? CharacterLabel;
         public string? Saved;
-        public bool StoredLayer;
+        public readonly List<SaveCardFact> Extras = [];
+        private SaveLayer? _layer;
 
-        public string Describe(List<string> notes)
+        public void SetLayer(int depth, SaveLayerMeaning meaning)
         {
-            var parts = new List<string>();
-            if (Layer is { } layer) parts.Add(StoredLayer ? $"存储层索引 {layer}" : $"续玩层级 {(long)layer + 1}");
-            if (Character is not null) parts.Add(Character);
+            if (depth is >= 0 and < 12) _layer = new(depth + 1, meaning);
+        }
+
+        public SaveProfileFile Describe(SaveProfileFile file, string format, bool world = false)
+        {
+            var facts = new List<SaveCardFact>();
+            if (_layer is null && StoredIndex is { } stored) facts.Add(new("记录层索引", stored.ToString()));
             if (Seconds is { } seconds)
             {
                 var duration = TimeSpan.FromSeconds(Math.Floor(seconds));
-                parts.Add($"本局 {(long)duration.TotalHours}:{duration.Minutes:D2}:{duration.Seconds:D2}");
+                facts.Add(new("本局用时", $"{(long)duration.TotalHours}:{duration.Minutes:D2}:{duration.Seconds:D2}"));
             }
-            if (Seed.HasValue) parts.Add($"种子 {Seed}");
-            if (Saved is not null) parts.Add($"保存于 {Saved}");
-            parts.AddRange(notes);
-            return string.Join(" · ", parts);
+            if (Seed is { } seed) facts.Add(new("种子", seed.ToString()));
+            if (CharacterLabel is not null) facts.Add(new(world ? "房主角色" : "角色", CharacterLabel));
+            if (Saved is not null) facts.Add(new("保存于", Saved));
+            facts.AddRange(Extras);
+            var summary = facts.Select(f => $"{f.Label} {f.Value}");
+            if (_layer is not null) summary = summary.Prepend($"{_layer.Label} · 第 {_layer.Number} 层");
+            return file with { Format = format, Detail = string.Join(" · ", summary), Layer = _layer, Facts = facts, Character = Character };
         }
     }
 
@@ -208,5 +251,9 @@ internal sealed class SaveFormats
     private static double? Seconds(JsonElement root, string field) => Field(root, field) is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var v) && v is >= 0 and < 1e11 ? v : null;
     private static string? Text(JsonElement root, string field) => Field(root, field) is { ValueKind: JsonValueKind.String } s ? s.GetString() : null;
     private static string? VersionText(JsonElement root, string field) => Text(root, field) is { Length: <= 32 } text && Version.TryParse(text, out var v) ? v.ToString() : null;
+    private static bool? Boolean(JsonElement root, string field) => Field(root, field).ValueKind switch
+    {
+        JsonValueKind.True => true, JsonValueKind.False => false, _ => null
+    };
     private static bool Eq(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
 }

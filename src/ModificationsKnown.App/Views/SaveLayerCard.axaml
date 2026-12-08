@@ -1,0 +1,95 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:ModificationsKnown.App.Views"
+             xmlns:privacy="using:ModificationsKnown.App.Presentation"
+             x:Class="ModificationsKnown.App.Views.SaveLayerCard" VerticalAlignment="Top">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.file-path">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, monospace" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="ToolTip.Tip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </Style>
+        <Style Selector="views|SaveLayerCard.overlay TextBlock.layer-text">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="views|SaveLayerCard.loading TextBlock.layer-text">
+            <Setter Property="TextAlignment" Value="Right" />
+        </Style>
+    </UserControl.Styles>
+    <Border Classes="save-card" BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceAltBrush}"
+            BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+        <Grid RowDefinitions="Auto,Auto">
+            <Grid x:Name="CardBody" ColumnDefinitions="0,*" RowDefinitions="Auto,Auto">
+                <Grid x:Name="Scene" Grid.ColumnSpan="2" Background="{DynamicResource SurfaceBrush}" ClipToBounds="True"
+                      MinHeight="111" IsHitTestVisible="False">
+                    <Border x:Name="Picture" />
+                    <Border x:Name="Shade" />
+                    <Image x:Name="SceneIcon" Width="56" Height="56" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                </Grid>
+                <DockPanel x:Name="Heading" Grid.ColumnSpan="2" Margin="16" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                           IsHitTestVisible="False">
+                    <Image x:Name="HeadingIcon" Width="36" Height="36" Margin="0,0,10,0" VerticalAlignment="Center"
+                           Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                    <StackPanel x:Name="LayerLabels" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Classes="layer-text caption" Text="{Binding LayerLabel}" />
+                        <TextBlock x:Name="LayerName" Classes="layer-text" FontSize="23" TextWrapping="Wrap" />
+                        <TextBlock x:Name="LayerSubtitle" Classes="layer-text" FontSize="12" />
+                    </StackPanel>
+                </DockPanel>
+                <Grid x:Name="FileBody" Grid.Row="1" Grid.ColumnSpan="2" Margin="12,8,12,10"
+                      ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="4">
+                    <TextBlock x:Name="UnknownLayer" Grid.ColumnSpan="2" Classes="caption" Text="{Binding LayerLabel}" />
+                    <TextBlock Grid.Row="1" Classes="file-path" Text="{privacy:PrivateText RelativePath, SavePath=True}"
+                               IsVisible="{Binding !IsSession}" />
+                    <TextBlock Grid.Row="1" Classes="file-path" Text="Together · 联机会话" IsVisible="{Binding IsSession}" />
+                    <TextBlock x:Name="FileSize" Grid.Row="1" Grid.Column="1" Classes="caption" Text="{Binding SizeLabel}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <TextBlock Grid.Row="2" Classes="caption" Text="{Binding Format}" TextWrapping="Wrap" IsVisible="{Binding !IsSession}" />
+                    <TextBlock Grid.Row="2" Classes="caption" TextTrimming="CharacterEllipsis" IsVisible="{Binding IsSession}"
+                               ToolTip.Tip="{privacy:PrivateText RelativePath, SavePath=True}">
+                        <Run Text="房主根档 · " /><Run Text="{privacy:PrivateText RelativePath, SavePath=True}" />
+                    </TextBlock>
+                    <TextBlock x:Name="Modified" Grid.Row="2" Grid.Column="1" Classes="caption" Text="{Binding UpdatedLabel}"
+                               TextAlignment="Right" ToolTip.Tip="文件修改时间" />
+                    <ItemsControl Grid.Row="3" Grid.ColumnSpan="2" ItemsSource="{Binding Facts}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel ItemSpacing="16" LineSpacing="3" /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock FontSize="12" TextWrapping="Wrap">
+                                    <Run Text="{Binding Label}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" />
+                                    <Run Text="{privacy:PrivateText Value}" />
+                                </TextBlock>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+            </Grid>
+            <Expander x:Name="PlayerFiles" Grid.Row="1" IsVisible="{Binding HasPlayers}" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch"
+                      ContentTransition="{x:Null}" Expanded="OnPlayerExpansionChanged" Collapsed="OnPlayerExpansionChanged"
+                      BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,6">
+                <ItemsControl x:Name="PlayerRows">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Margin="0,2,0,6" Padding="10,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="2,0,0,0">
+                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                                    <TextBlock Classes="file-path" Text="{privacy:PrivateText RelativePath, SavePath=True}" />
+                                    <TextBlock Grid.Column="1" Classes="caption" Text="{Binding SizeLabel}" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Row="1" Classes="caption" Text="{Binding Format}" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" Text="{Binding UpdatedLabel}"
+                                               ToolTip.Tip="玩家存档修改时间" />
+                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                               Text="{privacy:PrivateText Detail}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Expander>
+        </Grid>
+    </Border>
+</UserControl>

@@ -11,20 +11,40 @@ using ModificationsKnown.Infrastructure.Saves;
 
 namespace ModificationsKnown.App.ViewModels;
 
-public sealed record SaveFileRow(string RelativePath, string SizeLabel, string Format, string Detail, string UpdatedLabel);
-
-public sealed record SaveGroupRow(string Id, string Name, bool IsActive, IReadOnlyList<SaveFileRow> Files,
-    IAsyncRelayCommand SwitchCommand)
+public sealed class SaveGroupRow(SaveGroup group, bool active) : ObservableObject
 {
-    public bool IsEmpty => IsActive && Files.Count == 0;
-    public string CountLabel => $"{Files.Count} 个存档";
+    private SaveProfileSnapshot? _snapshot;
+    public string Id => group.Id;
+    public string Name => group.Name;
+    public bool IsActive => active;
+    public string DisplayName => IsActive ? $"{Name} · 使用中" : Name;
+    public string? RenameToolTip => Id == SaveGroupStore.DefaultId ? "默认组名称固定，始终保留" : null;
+    public string? DeleteToolTip => RenameToolTip ?? (IsActive ? "请先切换到其他组，再删除此组" : null);
+    public IReadOnlyList<SaveCardRow> Files { get; private set; } = [];
+    public bool IsLoading => _snapshot is null;
+    public bool IsEmpty => _snapshot is { Files.Count: 0, Notice.Length: 0 };
+    public int FileCount => _snapshot?.Files.Count ?? 0;
+    public string CountLabel => IsLoading ? "正在读取…" : $"{FileCount} 个存档文件";
+    public string Notice => IsActive ? string.Empty : _snapshot?.Notice ?? string.Empty;
+
+    internal void SetSnapshot(SaveProfileSnapshot snapshot)
+    {
+        _snapshot = snapshot;
+        Files = SaveCardRow.FromFiles(snapshot.Files);
+        OnPropertyChanged(string.Empty);
+    }
 }
 
 public partial class SaveInstanceItem : ObservableObject
 {
+    private readonly SavesViewModel _page;
+    private SaveGroupRow? _selectedSaveGroup;
+    private CancellationTokenSource? _previewRead;
+
     internal SaveInstanceItem(SavesViewModel page, GameInstallation installation, InstanceSaveProfile profile,
         SaveGroupSnapshot? groups, bool needsRecovery = false)
     {
+        _page = page;
         Installation = installation;
         ProfilePath = profile.Path;
         Exists = profile.Snapshot.Exists;
@@ -33,17 +53,19 @@ public partial class SaveInstanceItem : ObservableObject
         IsLive = profile.IsLive == true;
         IsLiveUnknown = profile.IsLive is null;
         NeedsRecovery = needsRecovery;
-        ActiveId = groups?.ActiveId;
-        var files = profile.Snapshot.Files.Select(f => new SaveFileRow(f.RelativePath, FormatSize(f.Length), f.Format,
-            f.Detail, f.Modified.ToString("yyyy-MM-dd HH:mm"))).ToArray();
-        Groups = groups?.Groups.OrderByDescending(g => g.Id == ActiveId)
-            .Select(g => new SaveGroupRow(g.Id, g.Name, g.Id == ActiveId, g.Id == ActiveId ? files : [],
-                new AsyncRelayCommand(() => page.SwitchAsync(this, g))))
-            .ToArray() ?? [];
+        Catalog = groups;
+        Groups = groups?.Groups.OrderByDescending(g => g.Id == groups.ActiveId)
+            .Select(g => new SaveGroupRow(g, g.Id == groups.ActiveId)).ToArray() ?? [];
+        ActiveGroup = Groups.FirstOrDefault();
+        ActiveGroup?.SetSnapshot(profile.Snapshot);
+        _selectedSaveGroup = ActiveGroup;
         OpenCommand = new AsyncRelayCommand(() => page.OpenAsync(this));
         BackupCommand = new AsyncRelayCommand(() => page.BackupAsync(this));
-        CreateCommand = new AsyncRelayCommand(() => page.CreateAsync(this, archive: false));
-        ArchiveCommand = new AsyncRelayCommand(() => page.CreateAsync(this, archive: true));
+        CreateCommand = new AsyncRelayCommand(() => page.CreateAsync(this));
+        UseSelectedSaveGroupCommand = new AsyncRelayCommand(() => page.SwitchAsync(this), () => SelectedSaveGroup is { IsActive: false });
+        RenameSaveGroupCommand = new AsyncRelayCommand(() => page.RenameAsync(this), () => SelectedSaveGroup is { RenameToolTip: null });
+        DeleteSaveGroupCommand = new AsyncRelayCommand(() => page.DeleteAsync(this), () => SelectedSaveGroup is { DeleteToolTip: null });
+        RestoreArchivedGroupCommand = new AsyncRelayCommand(() => page.RestoreArchivedAsync(this), () => HasArchivedGroups);
         RecoverCommand = new AsyncRelayCommand(() => page.RecoverAsync(this));
     }
 
@@ -56,9 +78,43 @@ public partial class SaveInstanceItem : ObservableObject
     public bool IsLive { get; }
     public bool IsLiveUnknown { get; }
     public bool NeedsRecovery { get; }
-    public string? ActiveId { get; }
+    internal SaveGroupSnapshot? Catalog { get; }
+    public string? ActiveId => Catalog?.ActiveId;
+    public SaveGroupRow? ActiveGroup { get; }
     public IReadOnlyList<SaveGroupRow> Groups { get; }
     public bool HasGroups => Groups.Count > 0;
+    public bool HasArchivedGroups => Catalog?.Archived.Count > 0;
+    internal string? SelectAfterRefresh { get; set; }
+    public Task PreviewTask { get; private set; } = Task.CompletedTask;
+    public SaveGroupRow? SelectedSaveGroup
+    {
+        get => _selectedSaveGroup;
+        set
+        {
+            if (value is null || !Groups.Contains(value) || !SetProperty(ref _selectedSaveGroup, value)) return;
+            CancelPreview();
+            SelectAfterRefresh = null;
+            UseSelectedSaveGroupCommand.NotifyCanExecuteChanged();
+            RenameSaveGroupCommand.NotifyCanExecuteChanged();
+            DeleteSaveGroupCommand.NotifyCanExecuteChanged();
+            PreviewTask = value.IsLoading ? ReadPreviewAsync(value) : Task.CompletedTask;
+        }
+    }
+
+    internal void CancelPreview() => _previewRead?.Cancel();
+
+    private async Task ReadPreviewAsync(SaveGroupRow group)
+    {
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(_page.ActivationToken);
+        _previewRead = read;
+        try
+        {
+            var snapshot = await _page.ReadPreviewAsync(this, group, read.Token);
+            if (!read.IsCancellationRequested && SelectedSaveGroup == group) group.SetSnapshot(snapshot);
+        }
+        catch (OperationCanceledException) when (read.IsCancellationRequested) { }
+        finally { if (_previewRead == read) _previewRead = null; }
+    }
 
     [ObservableProperty] private bool _isCurrent;
     [ObservableProperty] private bool _isRunning;
@@ -66,15 +122,11 @@ public partial class SaveInstanceItem : ObservableObject
     public IAsyncRelayCommand OpenCommand { get; }
     public IAsyncRelayCommand BackupCommand { get; }
     public IAsyncRelayCommand CreateCommand { get; }
-    public IAsyncRelayCommand ArchiveCommand { get; }
+    public IAsyncRelayCommand UseSelectedSaveGroupCommand { get; }
+    public IAsyncRelayCommand RenameSaveGroupCommand { get; }
+    public IAsyncRelayCommand DeleteSaveGroupCommand { get; }
+    public IAsyncRelayCommand RestoreArchivedGroupCommand { get; }
     public IAsyncRelayCommand RecoverCommand { get; }
-
-    private static string FormatSize(long bytes) => bytes switch
-    {
-        < 1024 => $"{bytes} B",
-        < 1024 * 1024 => $"{bytes / 1024m:0.#} KB",
-        _ => $"{bytes / 1024m / 1024m:0.#} MB"
-    };
 }
 
 public partial class SavesViewModel : ObservableObject, IAsyncPage
@@ -93,6 +145,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
     private bool _manualFeedback;
     private string? _selectedPath;
 
+    internal CancellationToken ActivationToken => _activation;
     public event Action? SelectedInstanceChanged;
 
     [ObservableProperty] private string _emptyMessage = string.Empty;
@@ -108,6 +161,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         SaveOperationGate? operationGate = null, ISaveGroupStore? groups = null)
     {
         _shell = shell;
+        InitializeDisplayPreferences();
         _profiles = profiles;
         _groups = groups ?? new SaveGroupStore();
         _dialogs = dialogs;
@@ -175,21 +229,30 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             var manual = _manualFeedback;
             var rows = await Task.Run(() => installations.Select(i => ReadRow(i, current.Token, manual)).ToArray(), current.Token);
             if (_refresh != current || current.IsCancellationRequested) return;
+            var previews = Instances.ToDictionary(i => i.Installation, i => i.SelectAfterRefresh ?? i.SelectedSaveGroup?.Id);
+            foreach (var old in Instances) old.CancelPreview();
             Instances.Clear();
             foreach (var row in rows)
             {
                 row.IsRunning = _processMonitor.IsRunning(row.Installation);
                 Instances.Add(row);
+                if (previews.TryGetValue(row.Installation, out var id))
+                    row.SelectedSaveGroup = row.Groups.FirstOrDefault(g => g.Id == id);
             }
             AnyRunning = rows.Any(row => row.IsRunning);
             PinSelection();
             EmptyMessage = rows.Length == 0 ? "还没有添加游戏版本。先在设置中添加实例。" : string.Empty;
             if (_manualFeedback)
             {
-                var count = rows.Sum(i => i.Groups.Sum(g => g.Files.Count));
-                var warnings = rows.Count(i => i.Notice.Length > 0 || i.IsLiveUnknown);
-                _logger.Info($"存档扫描完成，实例 {rows.Length}，存档 {count}，读取提示 {warnings}。");
-                _shell.SetStatus(warnings == 0 ? $"已刷新，共 {count} 个存档。" : $"已刷新，{warnings} 个实例有读取提示。",
+                while (rows.Any(row => !row.PreviewTask.IsCompleted))
+                {
+                    await Task.WhenAll(rows.Select(row => row.PreviewTask));
+                    if (_refresh != current || current.IsCancellationRequested) return;
+                }
+                var count = rows.Sum(i => i.SelectedSaveGroup?.FileCount ?? 0);
+                var warnings = rows.Count(i => i.Notice.Length > 0 || i.IsLiveUnknown || i.SelectedSaveGroup?.Notice.Length > 0);
+                _logger.Info($"存档扫描完成，实例 {rows.Length}，预览存档 {count}，读取提示 {warnings}。");
+                _shell.SetStatus(warnings == 0 ? $"已刷新，所选组共 {count} 个存档文件。" : $"已刷新，{warnings} 个实例有读取提示。",
                     warnings == 0 ? StatusKind.Success : StatusKind.Warning);
                 _manualFeedback = false;
             }
@@ -228,7 +291,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             var groups = _groups.List(path, token);
             var profile = _profiles.Read(installation, token);
             var latest = _groups.List(path, token);
-            if (latest.ActiveId != groups.ActiveId) throw new IOException("读取期间存档组已切换。");
+            groups.EnsureCurrent(latest);
             if (manual)
                 _logger.Debug($"存档扫描：{installation.Profile.EditionLabel}，目录存在={profile.Snapshot.Exists}，" +
                     $"组数={latest.Groups.Count}，识别存档={profile.Snapshot.Files.Count}，读取提示={profile.Snapshot.Notice.Length > 0}。");
@@ -244,62 +307,129 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         }
     }
 
-    internal Task OpenAsync(SaveInstanceItem item)
+    internal Task<SaveProfileSnapshot> ReadPreviewAsync(SaveInstanceItem item, SaveGroupRow group, CancellationToken token) => Task.Run(() =>
     {
-        if (!IsCurrentRow(item)) return Task.CompletedTask;
         try
         {
-            if (Directory.Exists(item.ProfilePath)) Process.Start(new ProcessStartInfo(item.ProfilePath) { UseShellExecute = true });
+            item.Catalog!.EnsureCurrent(_groups.List(item.ProfilePath, token));
+            var snapshot = _profiles.ReadArchive(item.Installation, item.ProfilePath, group.Id, token);
+            // A switch away and back can have the same active id but a different archive.
+            item.Catalog!.EnsureCurrent(_groups.List(item.ProfilePath, token));
+            return snapshot;
+        }
+        catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return new(item.Edition, [], "无法读取此组的预览，请刷新后重试。", false);
+        }
+    }, token);
+
+    internal async Task OpenAsync(SaveInstanceItem item)
+    {
+        if (!IsCurrentRow(item) || item.ActiveGroup is not { } active) return;
+        var selection = _shell.Game.Selected;
+        if (!await _dialogs.ConfirmAsync("打开活动组的工作目录", $"「{item.Name}」正在使用「{active.Name}」。\n{item.ProfilePath}", "打开目录")) return;
+        if (!IsCurrentRow(item) || selection != _shell.Game.Selected) return;
+        try
+        {
+            item.Catalog!.EnsureCurrent(_groups.List(item.ProfilePath));
+            if (SaveGroupPath.DirectoryPresent(item.ProfilePath)) Process.Start(new ProcessStartInfo(item.ProfilePath) { UseShellExecute = true });
             else _shell.SetStatus("该实例还没有存档目录。", StatusKind.Info);
         }
         catch (Exception exception) { _shell.SetStatus($"打开存档目录失败：{exception.Message}", StatusKind.Error); }
-        return Task.CompletedTask;
     }
 
-    internal async Task CreateAsync(SaveInstanceItem item, bool archive)
+    internal async Task CreateAsync(SaveInstanceItem item)
     {
-        if (!IsCurrentRow(item) || !item.HasGroups) return;
+        if (!IsCurrentRow(item) || item.ActiveGroup is not { } active) return;
         var selection = _shell.Game.Selected;
-        var name = await _dialogs.PromptAsync(archive ? "归档并新建存档组" : "新建存档组", archive
-            ? $"输入新组名称。切换后可选择原存档组，继续使用「{item.Name}」的旧存档。"
-            : $"为「{item.Name}」新建一个空组，稍后可手动切换。", watermark: "存档组名称");
+        var n = item.Groups.Count + 1;
+        while (item.Groups.Any(g => g.Name == $"组 {n}")) n++;
+        var name = await _dialogs.PromptAsync("新建存档组", $"为「{item.Name}」创建空组。创建后可预览新组，游戏继续使用「{active.Name}」及本实例的公共配置。",
+            $"组 {n}", "存档组名称");
         if (string.IsNullOrWhiteSpace(name)) return;
         await RunForRowAsync(item, selection, () =>
         {
-            var created = _groups.Create(item.ProfilePath, name.Trim());
-            if (!archive) return $"已新建存档组「{name.Trim()}」。";
-            var newGroup = created.Groups[^1];
-            try { _groups.Switch(item.ProfilePath, newGroup.Id, item.ActiveId!); }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                throw new InvalidOperationException($"新组「{newGroup.Name}」已创建，旧组已保留。{e.Message} " +
-                    "刷新后可点“切换到此组”重试；如有未完成的切换，请先点“恢复未完成的切换”。", e);
-            }
-            return $"原组已归档，已切换到「{newGroup.Name}」。";
+            var group = _groups.Create(item.ProfilePath, name, item.Catalog!).Groups[^1];
+            return new($"已创建「{group.Name}」。点击“切换到此组”即可使用。", group.Id);
         });
     }
 
-    internal Task SwitchAsync(SaveInstanceItem item, SaveGroup group) => RunForRowAsync(item, _shell.Game.Selected, () =>
+    internal Task SwitchAsync(SaveInstanceItem item)
     {
-        _groups.Switch(item.ProfilePath, group.Id, item.ActiveId!);
-        return $"「{item.Name}」已切换到存档组「{group.Name}」。";
-    });
+        if (!IsCurrentRow(item) || item.SelectedSaveGroup is not { IsActive: false } group) return Task.CompletedTask;
+        return RunForRowAsync(item, _shell.Game.Selected, () =>
+        {
+            _groups.Switch(item.ProfilePath, group.Id, item.Catalog!);
+            return new($"「{item.Name}」已切换到存档组「{group.Name}」。");
+        });
+    }
+
+    internal async Task RenameAsync(SaveInstanceItem item)
+    {
+        if (!IsCurrentRow(item) || item.SelectedSaveGroup is not { RenameToolTip: null } group) return;
+        var selection = _shell.Game.Selected;
+        var name = await _dialogs.PromptAsync("重命名存档组", $"修改「{item.Name}」中「{group.Name}」的名称。", group.Name, "存档组名称");
+        if (string.IsNullOrWhiteSpace(name) || !StillPreviewing(item, group)) return;
+        await RunForRowAsync(item, selection, () =>
+        {
+            _groups.Rename(item.ProfilePath, group.Id, name, item.Catalog!);
+            return new($"存档组已命名为「{name.Trim()}」。");
+        });
+    }
+
+    internal async Task DeleteAsync(SaveInstanceItem item)
+    {
+        if (!IsCurrentRow(item) || item.SelectedSaveGroup is not { DeleteToolTip: null } group) return;
+        var selection = _shell.Game.Selected;
+        await item.PreviewTask;
+        if (!IsCurrentRow(item) || !StillPreviewing(item, group)) return;
+        var count = group.Notice.Length == 0 ? $"（{group.CountLabel}）" : string.Empty;
+        var confirmed = await _dialogs.ConfirmDangerAsync("删除存档组", $"从「{item.Name}」的组列表移除「{group.Name}」{count}？游戏继续使用「{item.ActiveGroup!.Name}」。",
+            "移除组", warning: "组名和存档文件将保留在本实例的存档组仓库。可从管理菜单恢复已移除的组。");
+        if (!confirmed || !StillPreviewing(item, group)) return;
+        await RunForRowAsync(item, selection, () =>
+        {
+            _groups.Archive(item.ProfilePath, group.Id, item.Catalog!);
+            return new($"已移除「{group.Name}」，可从管理菜单恢复。");
+        });
+    }
+
+    internal async Task RestoreArchivedAsync(SaveInstanceItem item)
+    {
+        if (!IsCurrentRow(item) || item.Catalog?.Archived.LastOrDefault() is not { } archived) return;
+        var selection = _shell.Game.Selected;
+        var name = await _dialogs.PromptAsync("恢复上次移除的组", $"将「{archived.Name}」及其存档恢复到「{item.Name}」的组列表，游戏继续使用「{item.ActiveGroup!.Name}」。", archived.Name, "恢复后的组名");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        await RunForRowAsync(item, selection, () =>
+        {
+            _groups.RestoreArchived(item.ProfilePath, archived.Id, item.Catalog!, name);
+            return new($"已恢复存档组「{name.Trim()}」。", archived.Id);
+        });
+    }
+
+    private bool StillPreviewing(SaveInstanceItem item, SaveGroupRow group)
+    {
+        if (item.SelectedSaveGroup == group) return true;
+        _shell.SetStatus("预览组已变更，请重新选择操作。", StatusKind.Warning);
+        return false;
+    }
 
     internal Task RecoverAsync(SaveInstanceItem item) => RunForRowAsync(item, _shell.Game.Selected, () =>
     {
         _groups.Recover(item.ProfilePath);
-        return "已恢复上次未完成的存档组切换。";
+        return new("已恢复上次未完成的存档组切换。");
     });
 
     internal async Task BackupAsync(SaveInstanceItem item)
     {
-        if (!IsCurrentRow(item)) return;
+        if (!IsCurrentRow(item) || item.ActiveGroup is not { } active) return;
         if (!item.Exists)
         {
             _shell.SetStatus("此实例还没有可备份的工作目录。", StatusKind.Info);
             return;
         }
         var selection = _shell.Game.Selected;
+        if (!await _dialogs.ConfirmAsync("备份当前组与配置", $"备份「{item.Name}」正在使用的「{active.Name}」和本实例的公共文件。其他组单独保存在存档组仓库。", "选择备份目录")) return;
         var folder = await _filePicker.PickBackupFolderAsync();
         if (string.IsNullOrWhiteSpace(folder)) return;
         await RunForRowAsync(item, selection, () =>
@@ -308,10 +438,9 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             if (_profiles.ManagedProfilesRoot is { } root && PathSafety.IsWithinDirectory(target, root))
                 throw new InvalidOperationException("请选择托管存档目录以外的位置保存备份。");
             using var held = SaveGroupStore.AcquireOperationLock(item.ProfilePath);
-            if (_groups.List(item.ProfilePath).ActiveId != item.ActiveId)
-                throw new InvalidOperationException("当前存档组已变更，请重新选择。");
+            item.Catalog!.EnsureCurrent(_groups.List(item.ProfilePath));
             var copied = SaveProfileBackup.Copy(item.ProfilePath, target);
-            return $"已备份当前存档组和实例公共文件，共 {copied} 个文件。";
+            return new($"已备份「{active.Name}」和实例公共文件，共 {copied} 个文件。");
         });
     }
 
@@ -322,7 +451,9 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         return false;
     }
 
-    private async Task RunForRowAsync(SaveInstanceItem item, GameInstallation? originalSelection, Func<string> operation)
+    private sealed record OperationResult(string Message, string? PreviewId = null);
+
+    private async Task RunForRowAsync(SaveInstanceItem item, GameInstallation? originalSelection, Func<OperationResult> operation)
     {
         if (!IsCurrentRow(item)) return;
         if (originalSelection != _shell.Game.Selected || IsRefreshing)
@@ -337,22 +468,25 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             return;
         }
         var installations = _shell.Game.Installations.ToArray();
+        var originalPreview = item.SelectedSaveGroup?.Id;
         try
         {
-            var message = await Task.Run(() =>
+            var result = await Task.Run(() =>
             {
                 if (GameProcessMonitor.IsAnyRunningNow(installations)) throw new InvalidOperationException("游戏正在运行，请关闭后操作。");
                 var path = _profiles.GetProfileDirectory(item.Installation);
                 if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(item.ProfilePath),
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     throw new InvalidOperationException("实例的存档目录已变更，请刷新。");
-                if (_profiles.IsLive(path) is not bool live || live != item.IsLive)
+                if (item.IsLiveUnknown || _profiles.IsLive(path) is not bool live || live != item.IsLive)
                     throw new InvalidOperationException("游戏存档链接状态已变更或无法确认，请刷新。");
-                if (!item.NeedsRecovery && _groups.List(path).ActiveId != item.ActiveId)
-                    throw new InvalidOperationException("当前存档组已变更，请重新选择。");
+                if (item.Catalog is not null) item.Catalog.EnsureCurrent(_groups.List(path));
                 return operation();
             });
-            _shell.SetStatus(message, StatusKind.Success);
+            var current = Instances.FirstOrDefault(row => row.Installation == item.Installation);
+            if (result.PreviewId is not null && current is not null && current.SelectedSaveGroup?.Id == originalPreview)
+                current.SelectAfterRefresh = result.PreviewId;
+            _shell.SetStatus(result.Message, StatusKind.Success);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

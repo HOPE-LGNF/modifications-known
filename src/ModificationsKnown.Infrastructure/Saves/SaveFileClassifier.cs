@@ -11,6 +11,15 @@ public static class SaveFileClassifier
 
     public static bool IsGroupDirectory(string relativePath) => DirectoryKind(Parts(relativePath)) != Layout.None;
 
+    // Return the actual session directory, preserving map names on case-sensitive filesystems.
+    public static (string Directory, bool IsWorld)? GetTogetherSession(string relativePath)
+    {
+        var kind = Classify(relativePath);
+        if (kind is not (SaveFileKind.World or SaveFileKind.Player)) return null;
+        var directory = Path.GetDirectoryName(relativePath.Replace('\\', Path.DirectorySeparatorChar))!;
+        return (kind == SaveFileKind.World ? directory : Path.GetDirectoryName(directory)!, kind == SaveFileKind.World);
+    }
+
     internal static bool IsVisible(SaveFileKind kind) => kind is SaveFileKind.Current or SaveFileKind.Slot
         or SaveFileKind.World or SaveFileKind.Player or SaveFileKind.OtherSave;
 
