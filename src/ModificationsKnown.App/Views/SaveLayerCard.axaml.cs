@@ -18,12 +18,10 @@ public partial class SaveLayerCard : UserControl
 
     private static readonly IBrush ShadeLeft = CreateShade(false);
     private static readonly IBrush ShadeRight = CreateShade(true);
-    private readonly ImageBrush _photo = new() { Stretch = Stretch.Fill };
 
     public SaveLayerCard()
     {
         InitializeComponent();
-        Picture.SizeChanged += (_, _) => CropPicture();
         DataContextChanged += (_, _) =>
         {
             PlayerFiles.IsExpanded = false;
@@ -60,7 +58,11 @@ public partial class SaveLayerCard : UserControl
         ToolTip.SetTip(FileSize, row.IsSession ? "房主根档大小" : null);
 
         ArrangeCard(IsCompact && known);
-        if (!known) return;
+        if (!known)
+        {
+            Picture.Source = null;
+            return;
+        }
         var layer = row.LayerNumber!.Value;
         UpdateArt(row, layer);
         UpdateTitle(layer);
@@ -88,10 +90,12 @@ public partial class SaveLayerCard : UserControl
         var iconOnly = artwork == SaveCardArtwork.LayerIcon;
         var right = loading && !side;
         var icon = SaveLayerAssets.GetBitmap(layer, "icon");
-        _photo.Source = iconOnly ? null : SaveLayerAssets.GetBitmap(layer, loading ? "loading" : "screenshot",
+        Picture.Source = iconOnly ? null : SaveLayerAssets.GetBitmap(layer, loading ? "loading" : "screenshot",
             Preferences.ResolveCharacter(row.Character).ToString());
-        Picture.Background = _photo.Source is null ? null : _photo;
-        CropPicture();
+        // Loading illustrations place the character low and to the left.
+        Picture.CropFocus = loading
+            ? new RelativePoint(side ? 0 : .35, .82, RelativeUnit.Relative)
+            : RelativePoint.Center;
         Shade.Background = right ? ShadeRight : ShadeLeft;
         Shade.IsVisible = !iconOnly && !side;
         Scene.MinHeight = side ? 94 : 111;
@@ -130,21 +134,6 @@ public partial class SaveLayerCard : UserControl
         }
         LayerName.FontWeight = gameFont ? FontWeight.Normal : FontWeight.SemiBold;
         LayerName.FontSize = side ? (gameFont ? 18 : 16) : (gameFont ? 24 : 23);
-    }
-
-    private void CropPicture()
-    {
-        if (_photo.Source is not IImage { Size.Width: > 0, Size.Height: > 0 } image || DataContext is not SaveCardRow row) return;
-        var frame = Picture.Bounds.Size;
-        if (frame.Width <= 0 || frame.Height <= 0) return;
-        var scale = Math.Max(frame.Width / image.Size.Width, frame.Height / image.Size.Height);
-        var width = frame.Width / scale;
-        var height = frame.Height / scale;
-        // The loading illustrations place the character low and to the left of the scene.
-        var loading = Preferences.ResolveArtwork(row.Character) == SaveCardArtwork.CharacterLoading;
-        var x = (image.Size.Width - width) * (loading ? (IsCompact ? 0 : .35) : .5);
-        var y = (image.Size.Height - height) * (loading ? .82 : .5);
-        _photo.SourceRect = new RelativeRect(x, y, width, height, RelativeUnit.Absolute);
     }
 
     private void OnPlayerExpansionChanged(object? sender, RoutedEventArgs e) =>

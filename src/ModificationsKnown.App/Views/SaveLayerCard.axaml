@@ -24,7 +24,7 @@
             <Grid x:Name="CardBody" ColumnDefinitions="0,*" RowDefinitions="Auto,Auto">
                 <Grid x:Name="Scene" Grid.ColumnSpan="2" Background="{DynamicResource SurfaceBrush}" ClipToBounds="True"
                       MinHeight="111" IsHitTestVisible="False">
-                    <Border x:Name="Picture" />
+                    <views:SaveCardPicture x:Name="Picture" />
                     <Border x:Name="Shade" />
                     <Image x:Name="SceneIcon" Width="56" Height="56" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
                 </Grid>
