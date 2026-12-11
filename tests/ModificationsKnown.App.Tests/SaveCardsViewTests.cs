@@ -13,6 +13,7 @@ using ModificationsKnown.App.ViewModels;
 using ModificationsKnown.App.Views;
 using ModificationsKnown.Core.Games;
 using ModificationsKnown.Infrastructure.Saves;
+using SkiaSharp;
 
 namespace ModificationsKnown.App.Tests;
 
@@ -60,6 +61,16 @@ public sealed class SaveCardsViewTests
                     Equals(Avalonia.Automation.AutomationProperties.GetName(button), "备份当前组与配置…"));
                 Assert.Equal("复制当前组存档和本实例的公共文件；其他存档组需另行备份。", ToolTip.GetTip(backup));
                 var picker = Assert.Single(view.GetVisualDescendants().OfType<ComboBox>());
+                var selectedParts = picker.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(text => text.IsEffectivelyVisible).ToArray();
+                var selectedName = Assert.Single(selectedParts, text => text.Text == "默认组");
+                var selectedMarker = Assert.Single(selectedParts, text => text.Text == " · 使用中");
+                var selectedRow = Assert.Single(picker.GetVisualDescendants().OfType<Grid>(),
+                    grid => grid.DataContext is SaveGroupRow && grid.IsEffectivelyVisible);
+                Assert.Equal(GridUnitType.Auto, selectedRow.ColumnDefinitions[0].Width.GridUnitType);
+                var nameRight = selectedName.TranslatePoint(new Point(selectedName.Bounds.Width, 0), picker)!.Value.X;
+                var markerLeft = selectedMarker.TranslatePoint(default, picker)!.Value.X;
+                Assert.InRange(markerLeft - nameRight, 0, 8);
                 picker.SelectedIndex = 1;
                 await page.Instances[0].PreviewTask;
                 Dispatcher.UIThread.RunJobs();
@@ -77,6 +88,35 @@ public sealed class SaveCardsViewTests
                 Assert.Contains("使用中", VisibleText(view));
                 Assert.DoesNotContain(view.GetVisualDescendants().OfType<Button>(),
                     b => b.IsEffectivelyVisible && Equals(b.Content, "切换到此组"));
+            }
+            finally { HeadlessWindowHost.Close(window); }
+        }
+        finally { profile.Delete(true); }
+    }
+
+    [AvaloniaFact]
+    public async Task LongActiveGroupKeepsStatusInsideThePicker()
+    {
+        var profile = Directory.CreateTempSubdirectory("mk-long-save-group-");
+        try
+        {
+            var store = new SaveGroupStore();
+            var named = store.Create(profile.FullName, new string('长', 70));
+            store.Switch(profile.FullName, named.Groups[^1].Id, named.ActiveId);
+            var shell = new FakeAppShell(new FakeAppSettingsService());
+            using var monitor = new GameProcessMonitor(shell.Game);
+            var view = new SavesView { DataContext = await OpenPage(shell, monitor, profile) };
+            var window = HeadlessWindowHost.Show(view);
+            try
+            {
+                var picker = Assert.Single(view.GetVisualDescendants().OfType<ComboBox>());
+                var texts = picker.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(text => text.IsEffectivelyVisible).ToArray();
+                var name = Assert.Single(texts, text => text.Text == new string('长', 70));
+                var marker = Assert.Single(texts, text => text.Text == " · 使用中");
+                var markerRight = marker.TranslatePoint(new Point(marker.Bounds.Width, 0), picker)!.Value.X;
+                Assert.InRange(markerRight, 0, picker.Bounds.Width - 12);
+                Assert.True(name.Bounds.Width < picker.Bounds.Width - marker.Bounds.Width);
             }
             finally { HeadlessWindowHost.Close(window); }
         }
@@ -179,6 +219,55 @@ public sealed class SaveCardsViewTests
                 Assert.False(cards[0].FindControl<Image>("HeadingIcon")!.IsEffectivelyVisible);
                 Assert.False(cards[1].FindControl<Grid>("Scene")!.IsEffectivelyVisible);
                 Assert.Contains("地层未知", VisibleText(cards[1]));
+                return true;
+            }
+            finally { HeadlessWindowHost.Close(window); }
+        }
+        finally { profile.Delete(true); }
+    }
+
+    [Fact]
+    public async Task BannerShadeDoesNotAddAWhiteArcToDarkLoadingArtwork()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(RenderedCardsApp), AvaloniaTestIsolationLevel.PerTest);
+        await session.Dispatch(VerifyDarkLoadingShade, CancellationToken.None);
+    }
+
+    private static async Task<bool> VerifyDarkLoadingShade()
+    {
+        var profile = Directory.CreateTempSubdirectory("mk-dark-save-card-");
+        try
+        {
+            var shell = new FakeAppShell(new FakeAppSettingsService());
+            using var monitor = new GameProcessMonitor(shell.Game);
+            var files = new[]
+            {
+                new SaveProfileFile("save.sv", 2, DateTime.Today)
+                    { Layer = new(12, SaveLayerMeaning.Current), Character = "Experiment" }
+            };
+            var view = new SavesView { DataContext = await OpenPage(shell, monitor, profile, files) };
+            var window = HeadlessWindowHost.Show(view, 1120);
+            try
+            {
+                var card = Assert.Single(view.GetVisualDescendants().OfType<SaveLayerCard>());
+                var scene = card.FindControl<Grid>("Scene")!;
+                var shade = card.FindControl<Border>("Shade")!;
+                Assert.True(shade.IsEffectivelyVisible);
+                var origin = scene.TranslatePoint(default, window)!.Value;
+                var x = (int)Math.Round(origin.X + scene.Bounds.Width * .38);
+                var y = (int)Math.Round(origin.Y + scene.Bounds.Height * .12);
+                using var shadedFrame = window.CaptureRenderedFrame();
+                shade.IsVisible = false;
+                Dispatcher.UIThread.RunJobs();
+                using var unshadedFrame = window.CaptureRenderedFrame();
+                using var shadedBytes = new MemoryStream();
+                using var unshadedBytes = new MemoryStream();
+                shadedFrame!.Save(shadedBytes);
+                unshadedFrame!.Save(unshadedBytes);
+                shadedBytes.Position = unshadedBytes.Position = 0;
+                using var shaded = SKBitmap.Decode(shadedBytes);
+                using var unshaded = SKBitmap.Decode(unshadedBytes);
+                Assert.InRange((int)shaded.GetPixel(x, y).Red - unshaded.GetPixel(x, y).Red, -2, 5);
                 return true;
             }
             finally { HeadlessWindowHost.Close(window); }

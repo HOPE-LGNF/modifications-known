@@ -9,6 +9,7 @@ using ModificationsKnown.App.Services;
 using ModificationsKnown.Infrastructure.Saves;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Controls.Primitives;
 using ModificationsKnown.App.Views;
 
@@ -96,15 +97,19 @@ public sealed class PrivacyDisplayTests
         {
             PrivacyDisplay.Current.HideUserName = true;
             Dispatcher.UIThread.RunJobs();
-            var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), item => item.IsEffectivelyVisible);
-            Assert.Equal("玩家存档（1）", expander.Header);
-            Assert.False(expander.IsExpanded);
-            var header = Assert.Single(expander.GetVisualDescendants().OfType<ToggleButton>());
+            var header = Assert.Single(view.GetVisualDescendants().OfType<ToggleButton>(),
+                item => item.Name == "PlayerToggle" && item.IsEffectivelyVisible);
+            Assert.Equal("玩家存档（1）", Avalonia.Automation.AutomationProperties.GetName(header));
+            Assert.False(header.IsChecked);
+            Assert.InRange(header.Bounds.Height, 1, 34);
+            Assert.Equal((byte)0, Assert.IsAssignableFrom<ISolidColorBrush>(header.Background).Color.A);
             Assert.True(header.Focus());
             window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
             window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
             Dispatcher.UIThread.RunJobs();
-            Assert.True(expander.IsExpanded);
+            Assert.True(header.IsChecked);
+            Assert.Equal("▾", Assert.Single(header.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Classes.Contains("player-chevron")).Text);
             var visible = view.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).ToArray();
             var texts = visible.Select(t => t.Text).ToArray();
             Assert.Contains("mp_save/NAME_***/save.sv", texts);
@@ -119,6 +124,16 @@ public sealed class PrivacyDisplayTests
             Assert.Contains(view.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == files[0].RelativePath);
             Assert.Equal(files[1].RelativePath, player.Text);
             Assert.Equal(player.Text, ToolTip.GetTip(player));
+            window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(header.IsChecked);
+            Assert.Equal("▸", Assert.Single(header.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Classes.Contains("player-chevron")).Text);
+            var playerRows = header.GetVisualAncestors().OfType<SaveLayerCard>().First()
+                .FindControl<ItemsControl>("PlayerRows")!;
+            Assert.False(playerRows.IsEffectivelyVisible);
+            Assert.Null(playerRows.ItemsSource);
         }
         finally
         {

@@ -3,7 +3,33 @@
              xmlns:views="using:ModificationsKnown.App.Views"
              xmlns:privacy="using:ModificationsKnown.App.Presentation"
              x:Class="ModificationsKnown.App.Views.SaveLayerCard" VerticalAlignment="Top">
+    <UserControl.Resources>
+        <ControlTheme x:Key="PlayerToggleTheme" TargetType="ToggleButton">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Padding" Value="11,4" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border x:Name="PlayerToggleSurface" Background="{TemplateBinding Background}"
+                            BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                            Padding="{TemplateBinding Padding}" CornerRadius="4">
+                        <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </ControlTheme>
+    </UserControl.Resources>
     <UserControl.Styles>
+        <Style Selector="ToggleButton.player-toggle:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentHoverBrush}" />
+        </Style>
+        <Style Selector="ToggleButton.player-toggle:focus-visible /template/ Border#PlayerToggleSurface">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
         <Style Selector="TextBlock.file-path">
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, monospace" />
             <Setter Property="FontSize" Value="13" />
@@ -68,28 +94,37 @@
                     </ItemsControl>
                 </Grid>
             </Grid>
-            <Expander x:Name="PlayerFiles" Grid.Row="1" IsVisible="{Binding HasPlayers}" HorizontalAlignment="Stretch"
-                      HorizontalContentAlignment="Stretch"
-                      ContentTransition="{x:Null}" Expanded="OnPlayerExpansionChanged" Collapsed="OnPlayerExpansionChanged"
-                      BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,6">
-                <ItemsControl x:Name="PlayerRows">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Margin="0,2,0,6" Padding="10,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="2,0,0,0">
-                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
-                                    <TextBlock Classes="file-path" Text="{privacy:PrivateText RelativePath, SavePath=True}" />
-                                    <TextBlock Grid.Column="1" Classes="caption" Text="{Binding SizeLabel}" HorizontalAlignment="Right" />
-                                    <TextBlock Grid.Row="1" Classes="caption" Text="{Binding Format}" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" Text="{Binding UpdatedLabel}"
-                                               ToolTip.Tip="玩家存档修改时间" />
-                                    <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                                               Text="{privacy:PrivateText Detail}" />
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Expander>
+            <Border x:Name="PlayerSection" Grid.Row="1" IsVisible="{Binding HasPlayers}" HorizontalAlignment="Stretch"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+                <StackPanel>
+                    <ToggleButton x:Name="PlayerToggle" Classes="player-toggle" Theme="{StaticResource PlayerToggleTheme}"
+                                  Checked="OnPlayerExpansionChanged" Unchecked="OnPlayerExpansionChanged"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock x:Name="PlayerChevron" Classes="player-chevron" Text="▸" FontSize="12" Foreground="{DynamicResource AccentBrush}" />
+                            <TextBlock x:Name="PlayerToggleLabel" Text="玩家存档" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentBrush}" />
+                        </StackPanel>
+                    </ToggleButton>
+                    <ItemsControl x:Name="PlayerRows" Margin="12,0,12,10" IsVisible="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,2,0,6" Padding="10,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="2,0,0,0">
+                                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                                        <TextBlock Classes="file-path" Text="{privacy:PrivateText RelativePath, SavePath=True}" />
+                                        <TextBlock Grid.Column="1" Classes="caption" Text="{Binding SizeLabel}" HorizontalAlignment="Right" />
+                                        <TextBlock Grid.Row="1" Classes="caption" Text="{Binding Format}" TextWrapping="Wrap" />
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="caption" Text="{Binding UpdatedLabel}"
+                                                   ToolTip.Tip="玩家存档修改时间" />
+                                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                                   Text="{privacy:PrivateText Detail}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
         </Grid>
     </Border>
 </UserControl>

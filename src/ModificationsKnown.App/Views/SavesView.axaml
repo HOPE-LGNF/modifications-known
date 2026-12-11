@@ -84,8 +84,8 @@
                                                           SelectedItem="{Binding SelectedSaveGroup, Mode=TwoWay}">
                                                     <ComboBox.ItemTemplate>
                                                         <DataTemplate>
-                                                            <Grid ColumnDefinitions="*,Auto">
-                                                                <TextBlock Text="{privacy:PrivateText Name}" TextTrimming="CharacterEllipsis"
+                                                            <Grid ColumnDefinitions="Auto,Auto" HorizontalAlignment="Left">
+                                                                <TextBlock Text="{privacy:PrivateText Name}" TextTrimming="CharacterEllipsis" MaxWidth="125"
                                                                            ToolTip.Tip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                                                 <TextBlock Grid.Column="1" Text=" · 使用中" IsVisible="{Binding IsActive}" />
                                                             </Grid>

@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -24,8 +25,10 @@ public partial class SaveLayerCard : UserControl
         InitializeComponent();
         DataContextChanged += (_, _) =>
         {
-            PlayerFiles.IsExpanded = false;
-            PlayerFiles.Header = DataContext is SaveCardRow { HasPlayers: true } row ? $"玩家存档（{row.Players.Count}）" : null;
+            PlayerToggle.IsChecked = false;
+            var header = DataContext is SaveCardRow { HasPlayers: true } row ? $"玩家存档（{row.Players.Count}）" : "玩家存档";
+            PlayerToggleLabel.Text = header;
+            AutomationProperties.SetName(PlayerToggle, header);
             UpdateAppearance();
         };
     }
@@ -136,13 +139,18 @@ public partial class SaveLayerCard : UserControl
         LayerName.FontSize = side ? (gameFont ? 18 : 16) : (gameFont ? 24 : 23);
     }
 
-    private void OnPlayerExpansionChanged(object? sender, RoutedEventArgs e) =>
-        PlayerRows.ItemsSource = PlayerFiles.IsExpanded ? (DataContext as SaveCardRow)?.Players : null;
+    private void OnPlayerExpansionChanged(object? sender, RoutedEventArgs e)
+    {
+        var expanded = PlayerToggle.IsChecked == true;
+        PlayerChevron.Text = expanded ? "▾" : "▸";
+        PlayerRows.IsVisible = expanded;
+        PlayerRows.ItemsSource = expanded ? (DataContext as SaveCardRow)?.Players : null;
+    }
 
     private static IBrush CreateShade(bool right) => new LinearGradientBrush
     {
         StartPoint = new RelativePoint(right ? 1 : 0, 0, RelativeUnit.Relative),
         EndPoint = new RelativePoint(right ? 0 : 1, 0, RelativeUnit.Relative),
-        GradientStops = [new(Color.FromArgb(214, 7, 11, 12), 0), new(Color.FromArgb(150, 7, 11, 12), .4), new(Colors.Transparent, .85)]
+        GradientStops = [new(Color.FromArgb(214, 7, 11, 12), 0), new(Color.FromArgb(150, 7, 11, 12), .4), new(Color.FromArgb(0, 7, 11, 12), .85)]
     };
 }
