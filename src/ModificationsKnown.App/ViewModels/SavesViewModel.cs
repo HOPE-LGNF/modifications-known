@@ -27,6 +27,12 @@ public sealed class SaveGroupRow(SaveGroup group, bool active) : ObservableObjec
     public string CountLabel => IsLoading ? "正在读取…" : $"{FileCount} 个存档文件";
     public string Notice => IsActive ? string.Empty : _snapshot?.Notice ?? string.Empty;
 
+    internal SaveGroupRow(SaveGroup group, SaveGroupRow previous) : this(group, previous.IsActive)
+    {
+        _snapshot = previous._snapshot;
+        Files = previous.Files;
+    }
+
     internal void SetSnapshot(SaveProfileSnapshot snapshot)
     {
         _snapshot = snapshot;
@@ -42,22 +48,20 @@ public partial class SaveInstanceItem : ObservableObject
     private CancellationTokenSource? _previewRead;
 
     internal SaveInstanceItem(SavesViewModel page, GameInstallation installation, InstanceSaveProfile profile,
-        SaveGroupSnapshot? groups, bool needsRecovery = false)
+        SaveGroupSnapshot? groups, bool needsRecovery = false, SaveInstanceItem? previous = null)
     {
         _page = page;
         Installation = installation;
-        ProfilePath = profile.Path;
-        Exists = profile.Snapshot.Exists;
-        Edition = profile.Snapshot.Edition;
-        Notice = profile.Snapshot.Notice;
-        IsLive = profile.IsLive == true;
-        IsLiveUnknown = profile.IsLive is null;
+        Profile = profile;
         NeedsRecovery = needsRecovery;
         Catalog = groups;
+        // Only catalog edits preserve file contents. Keep completed snapshots, never a pending preview task.
+        var cached = previous?.Groups.ToDictionary(g => g.Id);
         Groups = groups?.Groups.OrderByDescending(g => g.Id == groups.ActiveId)
-            .Select(g => new SaveGroupRow(g, g.Id == groups.ActiveId)).ToArray() ?? [];
+            .Select(g => cached is not null && cached.TryGetValue(g.Id, out var old) && old.Notice.Length == 0
+                ? new SaveGroupRow(g, old) : new SaveGroupRow(g, g.Id == groups.ActiveId)).ToArray() ?? [];
         ActiveGroup = Groups.FirstOrDefault();
-        ActiveGroup?.SetSnapshot(profile.Snapshot);
+        if (ActiveGroup is { IsLoading: true }) ActiveGroup.SetSnapshot(profile.Snapshot);
         _selectedSaveGroup = ActiveGroup;
         OpenCommand = new AsyncRelayCommand(() => page.OpenAsync(this));
         BackupCommand = new AsyncRelayCommand(() => page.BackupAsync(this));
@@ -71,12 +75,13 @@ public partial class SaveInstanceItem : ObservableObject
 
     public GameInstallation Installation { get; }
     public string Name => Installation.DisplayLabel;
-    public string ProfilePath { get; }
-    public bool Exists { get; }
-    public string Edition { get; }
-    public string Notice { get; }
-    public bool IsLive { get; }
-    public bool IsLiveUnknown { get; }
+    internal InstanceSaveProfile Profile { get; }
+    public string ProfilePath => Profile.Path;
+    public bool Exists => Profile.Snapshot.Exists;
+    public string Edition => Profile.Snapshot.Edition;
+    public string Notice => Profile.Snapshot.Notice;
+    public bool IsLive => Profile.IsLive == true;
+    public bool IsLiveUnknown => Profile.IsLive is null;
     public bool NeedsRecovery { get; }
     internal SaveGroupSnapshot? Catalog { get; }
     public string? ActiveId => Catalog?.ActiveId;
@@ -140,6 +145,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
     private readonly GameProcessMonitor _processMonitor;
     private readonly SaveOperationGate _operationGate;
     private CancellationTokenSource? _refresh;
+    private TaskCompletionSource? _writeCompleted;
     private CancellationToken _activation;
     private bool _hasActivated;
     private bool _manualFeedback;
@@ -170,10 +176,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         _processMonitor = processMonitor;
         _operationGate = operationGate ?? new();
         _shell.Game.Changed += (_, _) => Dispatcher.UIThread.Post(OnGameChanged);
-        _processMonitor.Changed += (_, _) => Dispatcher.UIThread.Post(() =>
-        {
-            if (_hasActivated && !_activation.IsCancellationRequested) _ = ScanAsync(_activation);
-        });
+        _processMonitor.Changed += (_, _) => Dispatcher.UIThread.Post(OnProcessesChanged);
     }
 
     public ObservableCollection<SaveInstanceItem> Instances { get; } = [];
@@ -188,9 +191,31 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
     private void OnGameChanged()
     {
         PinSelection();
-        if (_hasActivated && !_activation.IsCancellationRequested &&
-            (Instances.Count != _shell.Game.Installations.Count || Instances.Any(i => !_shell.Game.Installations.Contains(i.Installation))))
+        if (_hasActivated && !_activation.IsCancellationRequested && InstallationsChanged()) _ = ScanAsync(_activation);
+    }
+
+    private bool InstallationsChanged() => Instances.Count != _shell.Game.Installations.Count ||
+        Instances.Any(i => !_shell.Game.Installations.Contains(i.Installation));
+
+    private void OnProcessesChanged()
+    {
+        if (!_hasActivated || _activation.IsCancellationRequested) return;
+        // A launch can move the shared link away from the old live profile. An exit can leave new files.
+        var affected = Instances.Where(row => row.IsRunning || _processMonitor.IsRunning(row.Installation)).ToList();
+        UpdateRunningState();
+        if (affected.Count == 0 || IsRefreshing || _writeCompleted is not null)
+        {
             _ = ScanAsync(_activation);
+            return;
+        }
+        var targets = affected.Union(Instances.Where(row => row.IsLive || row.IsLiveUnknown));
+        _ = ScanAsync(_activation, targets.Select(row => row.Installation).ToArray());
+    }
+
+    private void UpdateRunningState()
+    {
+        foreach (var row in Instances) row.IsRunning = _processMonitor.IsRunning(row.Installation);
+        AnyRunning = Instances.Any(row => row.IsRunning);
     }
 
     private void PinSelection()
@@ -213,33 +238,57 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
     {
         _manualFeedback = true;
         _shell.ReportProgress("正在刷新存档…");
-        return ScanAsync();
+        return ScanAsync(_activation);
     }
 
-    private async Task ScanAsync(CancellationToken cancellationToken = default)
+    private void ReplaceRow(SaveInstanceItem old, SaveInstanceItem row)
+    {
+        var id = old.SelectAfterRefresh ?? old.SelectedSaveGroup?.Id;
+        old.CancelPreview();
+        row.IsCurrent = old.IsCurrent;
+        row.IsRunning = old.IsRunning;
+        row.SelectedSaveGroup = row.Groups.FirstOrDefault(g => g.Id == id);
+        Instances[Instances.IndexOf(old)] = row;
+    }
+
+    private async Task ScanAsync(CancellationToken cancellationToken, GameInstallation[]? affected = null)
     {
         _refresh?.Cancel();
         using var current = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _refresh = current;
+        if (affected is not null && InstallationsChanged()) affected = null;
         var installations = _shell.Game.Installations.ToArray();
         IsRefreshing = true;
         if (Instances.Count == 0 && installations.Length > 0) EmptyMessage = "正在读取存档…";
         try
         {
+            // A full refresh requested during a write owns the next read, after the lock is released.
+            if (_writeCompleted is { } write) await write.Task.WaitAsync(current.Token);
             var manual = _manualFeedback;
-            var rows = await Task.Run(() => installations.Select(i => ReadRow(i, current.Token, manual)).ToArray(), current.Token);
+            var rows = await Task.Run(() => (affected ?? installations).Select(i => ReadRow(i, current.Token, manual)).ToArray(), current.Token);
             if (_refresh != current || current.IsCancellationRequested) return;
-            var previews = Instances.ToDictionary(i => i.Installation, i => i.SelectAfterRefresh ?? i.SelectedSaveGroup?.Id);
-            foreach (var old in Instances) old.CancelPreview();
-            Instances.Clear();
-            foreach (var row in rows)
+            if (!installations.SequenceEqual(_shell.Game.Installations))
             {
-                row.IsRunning = _processMonitor.IsRunning(row.Installation);
-                Instances.Add(row);
-                if (previews.TryGetValue(row.Installation, out var id))
-                    row.SelectedSaveGroup = row.Groups.FirstOrDefault(g => g.Id == id);
+                await ScanAsync(_activation);
+                return;
             }
-            AnyRunning = rows.Any(row => row.IsRunning);
+            if (affected is not null)
+            {
+                foreach (var row in rows) ReplaceRow(Instances.First(i => i.Installation == row.Installation), row);
+            }
+            else
+            {
+                var previews = Instances.ToDictionary(i => i.Installation, i => i.SelectAfterRefresh ?? i.SelectedSaveGroup?.Id);
+                foreach (var old in Instances) old.CancelPreview();
+                Instances.Clear();
+                foreach (var row in rows)
+                {
+                    Instances.Add(row);
+                    if (previews.TryGetValue(row.Installation, out var id))
+                        row.SelectedSaveGroup = row.Groups.FirstOrDefault(g => g.Id == id);
+                }
+            }
+            UpdateRunningState();
             PinSelection();
             EmptyMessage = rows.Length == 0 ? "还没有添加游戏版本。先在设置中添加实例。" : string.Empty;
             if (_manualFeedback)
@@ -349,8 +398,9 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         if (string.IsNullOrWhiteSpace(name)) return;
         await RunForRowAsync(item, selection, () =>
         {
-            var group = _groups.Create(item.ProfilePath, name, item.Catalog!).Groups[^1];
-            return new($"已创建「{group.Name}」。点击“切换到此组”即可使用。", group.Id);
+            var catalog = _groups.Create(item.ProfilePath, name, item.Catalog!);
+            var group = catalog.Groups[^1];
+            return new($"已创建「{group.Name}」。点击“切换到此组”即可使用。", SaveChange.Created, catalog, group.Id);
         });
     }
 
@@ -360,7 +410,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         return RunForRowAsync(item, _shell.Game.Selected, () =>
         {
             _groups.Switch(item.ProfilePath, group.Id, item.Catalog!);
-            return new($"「{item.Name}」已切换到存档组「{group.Name}」。");
+            return new($"「{item.Name}」已切换到存档组「{group.Name}」。", SaveChange.Profile);
         });
     }
 
@@ -372,8 +422,8 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         if (string.IsNullOrWhiteSpace(name) || !StillPreviewing(item, group)) return;
         await RunForRowAsync(item, selection, () =>
         {
-            _groups.Rename(item.ProfilePath, group.Id, name, item.Catalog!);
-            return new($"存档组已命名为「{name.Trim()}」。");
+            var catalog = _groups.Rename(item.ProfilePath, group.Id, name, item.Catalog!);
+            return new($"存档组已命名为「{name.Trim()}」。", SaveChange.Catalog, catalog);
         });
     }
 
@@ -389,8 +439,8 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         if (!confirmed || !StillPreviewing(item, group)) return;
         await RunForRowAsync(item, selection, () =>
         {
-            _groups.Archive(item.ProfilePath, group.Id, item.Catalog!);
-            return new($"已移除「{group.Name}」，可从管理菜单恢复。");
+            var catalog = _groups.Archive(item.ProfilePath, group.Id, item.Catalog!);
+            return new($"已移除「{group.Name}」，可从管理菜单恢复。", SaveChange.Catalog, catalog);
         });
     }
 
@@ -402,8 +452,8 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
         if (string.IsNullOrWhiteSpace(name)) return;
         await RunForRowAsync(item, selection, () =>
         {
-            _groups.RestoreArchived(item.ProfilePath, archived.Id, item.Catalog!, name);
-            return new($"已恢复存档组「{name.Trim()}」。", archived.Id);
+            var catalog = _groups.RestoreArchived(item.ProfilePath, archived.Id, item.Catalog!, name);
+            return new($"已恢复存档组「{name.Trim()}」。", SaveChange.Catalog, catalog, archived.Id);
         });
     }
 
@@ -417,7 +467,7 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
     internal Task RecoverAsync(SaveInstanceItem item) => RunForRowAsync(item, _shell.Game.Selected, () =>
     {
         _groups.Recover(item.ProfilePath);
-        return new("已恢复上次未完成的存档组切换。");
+        return new("已恢复上次未完成的存档组切换。", SaveChange.Profile);
     });
 
     internal async Task BackupAsync(SaveInstanceItem item)
@@ -440,18 +490,20 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             using var held = SaveGroupStore.AcquireOperationLock(item.ProfilePath);
             item.Catalog!.EnsureCurrent(_groups.List(item.ProfilePath));
             var copied = SaveProfileBackup.Copy(item.ProfilePath, target);
-            return new($"已备份「{active.Name}」和实例公共文件，共 {copied} 个文件。");
+            return new($"已备份「{active.Name}」和实例公共文件，共 {copied} 个文件。", SaveChange.None);
         });
     }
 
     private bool IsCurrentRow(SaveInstanceItem item)
     {
+        if (_activation.IsCancellationRequested) return false;
         if (Instances.Contains(item) && _shell.Game.Installations.Contains(item.Installation)) return true;
         _shell.SetStatus("实例列表已变更，请重新选择存档。", StatusKind.Warning);
         return false;
     }
 
-    private sealed record OperationResult(string Message, string? PreviewId = null);
+    private enum SaveChange { None, Catalog, Created, Profile }
+    private sealed record OperationResult(string Message, SaveChange Change, SaveGroupSnapshot? Catalog = null, string? PreviewId = null);
 
     private async Task RunForRowAsync(SaveInstanceItem item, GameInstallation? originalSelection, Func<OperationResult> operation)
     {
@@ -468,10 +520,13 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
             return;
         }
         var installations = _shell.Game.Installations.ToArray();
-        var originalPreview = item.SelectedSaveGroup?.Id;
+        var originalPreview = item.SelectedSaveGroup;
+        var activation = _activation;
+        var write = _writeCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        OperationResult? result = null;
         try
         {
-            var result = await Task.Run(() =>
+            result = await Task.Run(() =>
             {
                 if (GameProcessMonitor.IsAnyRunningNow(installations)) throw new InvalidOperationException("游戏正在运行，请关闭后操作。");
                 var path = _profiles.GetProfileDirectory(item.Installation);
@@ -483,16 +538,38 @@ public partial class SavesViewModel : ObservableObject, IAsyncPage
                 if (item.Catalog is not null) item.Catalog.EnsureCurrent(_groups.List(path));
                 return operation();
             });
-            var current = Instances.FirstOrDefault(row => row.Installation == item.Installation);
-            if (result.PreviewId is not null && current is not null && current.SelectedSaveGroup?.Id == originalPreview)
-                current.SelectAfterRefresh = result.PreviewId;
+            if (activation.IsCancellationRequested) return;
+            if (result.PreviewId is not null && item.SelectedSaveGroup == originalPreview && originalSelection == _shell.Game.Selected)
+                item.SelectAfterRefresh = result.PreviewId;
             _shell.SetStatus(result.Message, StatusKind.Success);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             _shell.SetStatus($"存档操作未完成：{e.Message}", e is InvalidOperationException ? StatusKind.Warning : StatusKind.Error);
         }
-        finally { lease.Dispose(); }
-        await ScanAsync(_activation);
+        finally
+        {
+            lease.Dispose();
+            _writeCompleted = null;
+            write.SetResult();
+        }
+
+        if (_activation.IsCancellationRequested || IsRefreshing || result?.Change == SaveChange.None) return;
+        // A failed check can reveal a shared link move even when no process event was raised.
+        if (result is null || InstallationsChanged())
+        {
+            await ScanAsync(_activation);
+            return;
+        }
+        if (!Instances.Contains(item)) return;
+        if (result.Catalog is { } catalog && catalog.ActiveId == item.ActiveId)
+        {
+            var updated = new SaveInstanceItem(this, item.Installation, item.Profile, catalog, previous: item);
+            if (result.Change == SaveChange.Created) updated.Groups.Single(g => g.Id == result.PreviewId).SetSnapshot(new(item.Edition, [], "", false));
+            ReplaceRow(item, updated);
+            return;
+        }
+        // Switches and recovery can change the working directory.
+        await ScanAsync(_activation, [item.Installation]);
     }
 }
