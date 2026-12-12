@@ -2,6 +2,7 @@ using ModificationsKnown.Core.Common;
 using ModificationsKnown.Core.Diagnostics;
 using ModificationsKnown.Core.Games;
 using ModificationsKnown.Core.Mods;
+using ModificationsKnown.Infrastructure.BepInEx;
 using ModificationsKnown.Infrastructure.Storage;
 
 namespace ModificationsKnown.Infrastructure.Installation;
@@ -42,8 +43,17 @@ public sealed class PackageUpdateService
         if (string.Equals(targetPath, pluginsRoot, StringComparison.OrdinalIgnoreCase))
             return new PackageUpdateResult(false, "散放在 plugins 根目录的 DLL 无法安全更新。");
 
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(Path.GetDirectoryName(targetPath), pluginsRoot, comparison)
+            || !string.Equals(Path.GetFileName(targetPath), target.PackageId, comparison))
+            return new PackageUpdateResult(false, "更新目标不是当前游戏的插件包目录。");
+
         if (!Directory.Exists(targetPath))
             return new PackageUpdateResult(false, "旧版本目录不存在。");
+
+        if (target.IsManaged && (!PackageManifestReader.TryRead(targetPath, out var current, out _)
+            || current is null || current.LocalId != target.Manifest!.LocalId))
+            return new PackageUpdateResult(false, "更新目标已变化，请刷新后重试。");
 
         var wasEnabled = target.IsEnabled;
         var staged = targetPath + ".mk-old-" + Guid.NewGuid().ToString("N")[..8];
@@ -54,6 +64,24 @@ public sealed class PackageUpdateService
                 DateTime.Now.ToString("yyyyMMdd-HHmmss"),
                 Path.GetFileName(targetPath))
             : null;
+
+        string? installedVersion = null;
+        var contentChanged = false;
+        var versionUpdated = false;
+        void PrepareReplacement(string directory, PackageManifest manifest)
+        {
+            if (!wasEnabled) DisablePackage(directory);
+            // Only inspect the replacement. The rollback copy and same-name loose
+            // DLLs cannot attest to the version or state of the new package.
+            var package = BepInExModManager.ReadPackage(directory);
+            if (package?.Manifest is null || package.Manifest.LocalId != manifest.LocalId)
+                throw new InvalidDataException("无法确认新安装的模组清单。");
+            if (!wasEnabled && package.IsEnabled)
+                throw new IOException("无法恢复模组的禁用状态。");
+            installedVersion = package.UpdateVersion;
+            versionUpdated = VersionText.IsNewer(installedVersion, previousReleaseVersion ?? target.UpdateVersion);
+            contentChanged = HasContentChanges(staged, directory);
+        }
 
         try
         {
@@ -80,7 +108,10 @@ public sealed class PackageUpdateService
                 source,
                 progress,
                 cancellationToken,
-                new ArchiveInstallOptions(target.PackageId, AllowAuxiliaryFiles: true));
+                new ArchiveInstallOptions(target.PackageId, AllowAuxiliaryFiles: true)
+                {
+                    PrepareStagedPackage = PrepareReplacement
+                });
 
             if (!installed.AllSucceeded)
             {
@@ -92,39 +123,6 @@ public sealed class PackageUpdateService
                         : $"{installed.Message} 更新未完成，且旧版本未能自动恢复；暂存目录：{staged}",
                     backupPath);
             }
-
-            var contentChanged = HasContentChanges(staged, targetPath);
-            var refreshed = await _operations.ScanAsync(installation, cancellationToken);
-            var installedPackage = refreshed.FirstOrDefault(mod =>
-                string.Equals(mod.PackageId, target.PackageId, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(mod.DirectoryPath, targetPath, StringComparison.OrdinalIgnoreCase));
-            var versionUpdated = VersionText.IsNewer(
-                installedPackage?.UpdateVersion,
-                previousReleaseVersion ?? target.UpdateVersion);
-            if (!wasEnabled) DisablePackage(targetPath);
-            TryDelete(staged);
-            _logger?.Info($"Updated package {target.PackageId}; backup={backupPath ?? "none"}");
-            if (!versionUpdated)
-            {
-                return new PackageUpdateResult(
-                    true,
-                    contentChanged
-                        ? $"「{target.Name}」文件已替换，但版本记录仍为 {installedPackage?.UpdateVersion ?? "未知"}（目标 {VersionText.Label(source.Version)}）；请确认下载的是最新文件。"
-                        : $"「{target.Name}」归档内容与旧版相同，已记录新版本 {VersionText.Label(installedPackage?.UpdateVersion)}；可更新标记将清除。",
-                    backupPath,
-                    Warning: true);
-            }
-
-            return new PackageUpdateResult(
-                true,
-                backupPath is null
-                    ? (contentChanged
-                        ? $"已更新「{target.Name}」。"
-                        : $"已记录「{target.Name}」新版本 {VersionText.Label(installedPackage?.UpdateVersion)}（归档内容相同）。")
-                    : (contentChanged
-                        ? $"已更新「{target.Name}」；旧版本备份在 {backupPath}。"
-                        : $"已记录「{target.Name}」新版本 {VersionText.Label(installedPackage?.UpdateVersion)}（归档内容相同）；旧版本备份在 {backupPath}。"),
-                backupPath);
         }
         catch (Exception exception)
         {
@@ -137,6 +135,32 @@ public sealed class PackageUpdateService
                     : $"更新失败：{exception.Message}；旧版本未能自动恢复，暂存目录：{staged}",
                 backupPath);
         }
+
+        // At this point the installer has committed both the package and its
+        // auxiliary files. No later notification can request a directory-only rollback.
+        TryDelete(staged);
+        _logger?.Info($"Updated package {target.PackageId}; backup={backupPath ?? "none"}");
+        if (!versionUpdated)
+        {
+            return new PackageUpdateResult(
+                true,
+                contentChanged
+                    ? $"「{target.Name}」文件已替换，但版本记录仍为 {installedVersion ?? "未知"}（目标 {VersionText.Label(source.Version)}）；请确认下载的是最新文件。"
+                    : $"「{target.Name}」归档内容与旧版相同，已记录新版本 {VersionText.Label(installedVersion)}；可更新标记将清除。",
+                backupPath,
+                Warning: true);
+        }
+
+        return new PackageUpdateResult(
+            true,
+            backupPath is null
+                ? (contentChanged
+                    ? $"已更新「{target.Name}」。"
+                    : $"已记录「{target.Name}」新版本 {VersionText.Label(installedVersion)}（归档内容相同）。")
+                : (contentChanged
+                    ? $"已更新「{target.Name}」；旧版本备份在 {backupPath}。"
+                    : $"已记录「{target.Name}」新版本 {VersionText.Label(installedVersion)}（归档内容相同）；旧版本备份在 {backupPath}。"),
+            backupPath);
     }
 
     private static bool TryRestore(string staged, string target)
@@ -187,19 +211,15 @@ public sealed class PackageUpdateService
 
     private static void DisablePackage(string packagePath)
     {
-        try
+        var files = Directory.EnumerateFiles(packagePath, "*", SearchOption.AllDirectories)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var enabled = files.Where(file => file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var file in enabled)
         {
-            foreach (var file in Directory.EnumerateFiles(packagePath, "*.dll", SearchOption.AllDirectories))
-            {
-                if (file.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase)) continue;
-                var destination = file + ".disabled";
-                if (!File.Exists(destination)) File.Move(file, destination);
-            }
+            if (files.Contains(file + ".disabled") || Directory.Exists(file + ".disabled"))
+                throw new InvalidDataException($"归档中的启用与禁用文件冲突：{Path.GetFileName(file)}");
         }
-        catch
-        {
-            // Best effort: preserving the install is more important than the flag.
-        }
+        foreach (var file in enabled) File.Move(file, file + ".disabled");
     }
 
     private static void TryDelete(string path)

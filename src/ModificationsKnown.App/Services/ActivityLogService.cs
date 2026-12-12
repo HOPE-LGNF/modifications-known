@@ -49,9 +49,9 @@ public sealed class ActivityLogService
     private readonly object _gate = new();
     private List<ActivityEntry>? _cache;
 
-    public ActivityLogService()
+    public ActivityLogService(string? path = null)
     {
-        _path = Path.Combine(AppPaths.RootDirectory, "activity.json");
+        _path = path ?? Path.Combine(AppPaths.RootDirectory, "activity.json");
     }
 
     public event EventHandler? Changed;

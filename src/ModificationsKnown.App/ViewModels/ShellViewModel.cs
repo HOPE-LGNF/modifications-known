@@ -89,6 +89,8 @@ public partial class ShellViewModel : ObservableObject, IAppShell
 
     partial void OnIsLaunchingChanged(bool value)
     {
+        // Save isolation can change before a launch fails, without a settings write.
+        if (!value && CurrentPage is HomeViewModel home) home.UpdateLaunchState();
         OnPropertyChanged(nameof(CanLaunch));
         OnPropertyChanged(nameof(LaunchButtonText));
         OnPropertyChanged(nameof(IsCloseAction));
@@ -112,7 +114,8 @@ public partial class ShellViewModel : ObservableObject, IAppShell
         IGameLauncher launcher,
         IUserDialogService dialogs,
         IFilePickerService filePicker,
-        ThumbnailService thumbnails)
+        ThumbnailService thumbnails,
+        ModGroupStore? modGroups = null)
     {
         Settings = settings;
         _logger = logger;
@@ -151,7 +154,7 @@ public partial class ShellViewModel : ObservableObject, IAppShell
 
         var nexusMatch = new NexusMatchService(nexus, settings, logger);
         var manualMatches = new NexusManualMatchStore();
-        var modGroups = new ModGroupStore();
+        modGroups ??= new ModGroupStore();
         var sources = new JsonInstalledSourceStore(logger);
         var operations = new ModOperationService(modManager, installer);
         var updates = new PackageUpdateService(operations, logger);
@@ -165,11 +168,19 @@ public partial class ShellViewModel : ObservableObject, IAppShell
             _saveIsolation,
             logger,
             _saveOperations);
+        var installed = new InstalledViewModel(this, operations, dialogs, settings, nexusMatch, sources, filePicker,
+            manualMatches, modGroups, nexus, thumbnails, _processMonitor, downloader, updates, updateResolver, nxmRegistrar, logger);
+        var home = new HomeViewModel(this, locator, modManager, launcher, settings, nexus, _activity, _saveIsolation,
+            _processMonitor, nxmRegistrar, dialogs, modGroups, installation =>
+                string.Equals(installed.PluginsPath, installation.PluginsDirectory, StringComparison.OrdinalIgnoreCase)
+                    ? installed.SelectedGroup?.Name : null);
+        installed.ScanStarted += home.OnInstalledScanStarted;
+        installed.Scanned += home.ApplyModCounts;
         _pages = new Dictionary<string, object>
         {
-            ["home"] = new HomeViewModel(this, locator, modManager, launcher, settings, nexus, _activity, _saveIsolation, _processMonitor, nxmRegistrar, dialogs),
+            ["home"] = home,
             ["discover"] = new DiscoverViewModel(this, nexus, settings, downloader, operations, thumbnails, sources, nxmRegistrar, dialogs, updates, updateResolver, logger),
-            ["installed"] = new InstalledViewModel(this, operations, dialogs, settings, nexusMatch, sources, filePicker, manualMatches, modGroups, nexus, thumbnails, _processMonitor, downloader, updates, updateResolver, nxmRegistrar, logger),
+            ["installed"] = installed,
             ["saves"] = new SavesViewModel(this, _saveIsolation, dialogs, filePicker, logger, _processMonitor, _saveOperations),
             ["appearance"] = new LauncherSkinViewModel(this, settings, filePicker, logger),
             ["gameskin"] = new GameSkinViewModel(),
@@ -250,7 +261,7 @@ public partial class ShellViewModel : ObservableObject, IAppShell
             $"将把 {paths.Count} 个压缩包安装到「{installation.DisplayLabel}」：\n\n{names}\n\n安装前会逐个校验压缩包路径；完成后可在“已安装”中启用。",
             "安装",
             "取消");
-        if (!confirmed) return;
+        if (!confirmed || !ReferenceEquals(Game.Selected, installation)) return;
 
         NavigateTo("installed");
         await installed.InstallArchivesAsync(paths);
@@ -396,9 +407,13 @@ public partial class ShellViewModel : ObservableObject, IAppShell
                 return;
             }
 
-            Settings.Current.PreferredInstallationId = Game.Selected.Profile.Id;
-            Settings.Current.PreferredGamePath = Game.Selected.GameDirectory;
-            await Settings.SaveAsync();
+            if (Settings.Current.PreferredInstallationId != Game.Selected.Profile.Id ||
+                !string.Equals(Settings.Current.PreferredGamePath, Game.Selected.GameDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                Settings.Current.PreferredInstallationId = Game.Selected.Profile.Id;
+                Settings.Current.PreferredGamePath = Game.Selected.GameDirectory;
+                await Settings.SaveAsync();
+            }
             SetStatus($"已检测到 {Game.Selected.Profile.EditionLabel}：{Game.Selected.GameDirectory}", StatusKind.Success);
         }
         catch (Exception exception)

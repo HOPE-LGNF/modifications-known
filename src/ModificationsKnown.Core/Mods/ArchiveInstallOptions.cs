@@ -5,4 +5,9 @@ namespace ModificationsKnown.Core.Mods;
 /// archive still cannot silently scatter files into plugins/ or patchers/.</summary>
 public sealed record ArchiveInstallOptions(
     string? TargetPackageName = null,
-    bool AllowAuxiliaryFiles = false);
+    bool AllowAuxiliaryFiles = false)
+{
+    /// <summary>Runs on the private staged package after its manifest is written.
+    /// Throw to reject it before publishing the directory or any auxiliary files.</summary>
+    public Action<string, PackageManifest>? PrepareStagedPackage { get; init; }
+}

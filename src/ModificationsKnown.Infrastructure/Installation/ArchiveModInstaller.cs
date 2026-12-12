@@ -203,6 +203,8 @@ public sealed class ArchiveModInstaller : IModInstaller
                     Directory.CreateDirectory(packageStaging);
                     CopyManagedFiles(package.SourceDirectory, packageStaging, manifest, cancellationToken);
                     WriteManifest(packageStaging, manifest);
+                    options?.PrepareStagedPackage?.Invoke(packageStaging, manifest);
+                    cancellationToken.ThrowIfCancellationRequested();
                     Directory.Move(packageStaging, package.TargetDirectory);
 
                     results.Add(new InstalledPackageResult(
@@ -307,7 +309,9 @@ public sealed class ArchiveModInstaller : IModInstaller
         {
             TryDeleteDirectory(tempRoot);
             TryDeleteDirectory(stagingRoot);
-            progress?.Report(1);
+            // A completion observer cannot roll back the committed auxiliary files.
+            try { progress?.Report(1); }
+            catch (Exception ex) { _logger?.Warn($"Install progress callback failed: {ex.Message}"); }
         }
     }
 

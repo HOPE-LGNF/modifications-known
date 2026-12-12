@@ -19,6 +19,14 @@ namespace ModificationsKnown.App.ViewModels;
 
 public partial class DiscoverViewModel
 {
+    private void NotifyInstalledPackages(GameInstallation installation, ModInstallResult installed)
+    {
+        // The shell's notification carries package names for the selected game only.
+        if (!string.Equals(_shell.Game.Selected?.GameDirectory, installation.GameDirectory, StringComparison.OrdinalIgnoreCase)) return;
+        _shell.NotifyModsChanged(installed.Packages.Where(package => package.Success)
+            .Select(package => package.PackageName).ToList());
+    }
+
     private async Task EnsureNxmReadyAsync()
     {
         _openNexusWithNxm = NxmRegistered;
@@ -211,10 +219,7 @@ public partial class DiscoverViewModel
                     installed.Message,
                     installed.AllSucceeded ? StatusKind.Success : StatusKind.Warning);
                 DownloadStatus = updateTarget is null ? "安装完成。" : "更新完成。";
-                _shell.NotifyModsChanged(
-                    installed.Packages.Where(package => package.Success)
-                        .Select(package => package.PackageName)
-                        .ToList());
+                NotifyInstalledPackages(installation, installed);
             }
             else
             {
@@ -536,14 +541,7 @@ public partial class DiscoverViewModel
             if (installed.Success)
             {
                 await RecordSourceAsync(installation, installed, source);
-            }
-
-            if (installed.Success)
-            {
-                _shell.NotifyModsChanged(
-                    installed.Packages.Where(package => package.Success)
-                        .Select(package => package.PackageName)
-                        .ToList());
+                NotifyInstalledPackages(installation, installed);
             }
 
             _shell.SetStatus(

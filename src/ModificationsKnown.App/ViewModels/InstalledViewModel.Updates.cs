@@ -32,6 +32,30 @@ public partial class InstalledViewModel
         left?.ModUid == right.ModUid && left?.GameScopedId == right.GameScopedId;
 
     private int _visibleUpdateCount;
+    private (string Key, string Domain) _nexusSettings;
+
+    private void OnNexusSettingsChanged()
+    {
+        var current = _settings.Current;
+        var accountChanged = _nexusSettings.Key != current.NexusApiKey;
+        var domainChanged = !string.Equals(_nexusSettings.Domain, current.NexusGameDomain, StringComparison.OrdinalIgnoreCase);
+        if (!accountChanged && !domainChanged) return;
+        _nexusSettings = (current.NexusApiKey, current.NexusGameDomain);
+        CancelUpdateCheck();
+        if (accountChanged)
+        {
+            _lastAccount = null;
+            _premiumUpdates = false;
+        }
+        if (domainChanged)
+        {
+            // The next activation resolves automatic matches under the new domain.
+            // Explicit source domains remain authoritative for installed packages.
+            foreach (var item in _allItems.Where(item => item.Mod.Source?.GameDomain is null))
+                ClearUpdate(item);
+        }
+        RefreshUpdateSummary(resetMessage: true);
+    }
 
     private void RestoreCheckedUpdate(InstalledModItemViewModel item, bool matchResolved = false)
     {
@@ -71,12 +95,12 @@ public partial class InstalledViewModel
         _visibleUpdateCount = count;
     }
 
-    private void OnModsChanged(IReadOnlyCollection<string> packageNames)
+    private void OnModsChanged(GameInstallation? installation, IReadOnlyCollection<string> packageNames)
     {
-        if (packageNames.Count == 0) return;
+        if (installation is null || !ReferenceEquals(_shell.Game.Selected, installation) || packageNames.Count == 0) return;
         foreach (var packageName in packageNames) InvalidateUpdate(packageName);
-        RefreshUpdateSummary();
-        _ = RefreshCoreAsync();
+        RefreshUpdateSummary(resetMessage: IsCheckingUpdates);
+        _ = RefreshIfActiveAsync();
     }
 
     private bool _openNexusWithNxm = true;
@@ -117,16 +141,15 @@ public partial class InstalledViewModel
         if (_shell.Game.Selected is not { } installation) return;
         if (!EnsureGameNotRunning(installation, "更新模组")) return;
         await EnsureNxmReadyAsync();
+        if (!ReferenceEquals(installation, _shell.Game.Selected) || IsBusy) return;
 
         IsBusy = true;
         try
         {
             var result = await UpdateItemCoreAsync(installation, item, askConfirmation: true, backup: true);
-            if (result)
-            {
-                InvalidateUpdate(item.Mod.PackageId);
-                await RefreshCoreAsync();
-            }
+            if (result is null || !ReferenceEquals(installation, _shell.Game.Selected)) return;
+            if (result.Success) InvalidateUpdate(item.Mod.PackageId);
+            await RefreshCoreAsync();
         }
         finally
         {
@@ -147,6 +170,7 @@ public partial class InstalledViewModel
         if (_shell.Game.Selected is not { } installation) return;
         if (!EnsureGameNotRunning(installation, "更新模组")) return;
         await EnsureNxmReadyAsync();
+        if (!ReferenceEquals(installation, _shell.Game.Selected) || IsBusy) return;
 
         var targets = _allItems.Where(item => item.HasUpdate && item.IsNexusMatched).ToList();
         if (targets.Count == 0)
@@ -159,16 +183,20 @@ public partial class InstalledViewModel
             "一键更新",
             $"将依次更新 {targets.Count} 个模组：\n\n{string.Join(Environment.NewLine, targets.Select(item => "· " + item.Name + " → " + item.UpdateBadgeLabel))}\n\n免费账号若无法获取直链，会在浏览器中打开对应页面并跳过；其余模组继续。",
             showBackupOption: true);
-        if (choice is null) return;
+        if (choice is null || !ReferenceEquals(installation, _shell.Game.Selected) || IsBusy) return;
 
         IsBusy = true;
         var succeeded = 0;
         var skipped = 0;
+        var attempted = false;
         try
         {
             foreach (var item in targets)
             {
-                if (await UpdateItemCoreAsync(installation, item, askConfirmation: false, choice.Backup))
+                var result = await UpdateItemCoreAsync(installation, item, askConfirmation: false, choice.Backup);
+                if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
+                attempted |= result is not null;
+                if (result is { Success: true })
                 {
                     succeeded++;
                     InvalidateUpdate(item.Mod.PackageId);
@@ -179,7 +207,7 @@ public partial class InstalledViewModel
                 }
             }
 
-            await RefreshCoreAsync();
+            if (attempted) await RefreshCoreAsync();
             _shell.SetStatus(
                 $"一键更新完成：成功 {succeeded} 个" + (skipped > 0 ? $"，跳过/失败 {skipped} 个。" : "。"),
                 skipped == 0 ? StatusKind.Success : StatusKind.Warning);
@@ -190,16 +218,26 @@ public partial class InstalledViewModel
         }
     }
 
-    private async Task<bool> UpdateItemCoreAsync(
+    // Null means no installation was attempted. Even a failed replacement may
+    // have touched files, so it participates in the final reconciliation scan.
+    private async Task<PackageUpdateResult?> UpdateItemCoreAsync(
         GameInstallation installation,
         InstalledModItemViewModel item,
         bool askConfirmation,
         bool backup)
     {
         var match = item.NexusMatch;
-        if (match is null) return false;
+        if (match is null) return null;
 
         var domain = item.NexusDomain;
+        bool TargetIsCurrent()
+        {
+            if (ReferenceEquals(installation, _shell.Game.Selected) && _allItems.Contains(item)
+                && SameNexusTarget(item.NexusMatch, match) && item.NexusDomain == domain) return true;
+            _shell.SetStatus($"「{item.Name}」更新目标已变化，请刷新后重试。", StatusKind.Warning);
+            return false;
+        }
+
         var useNxm = _openNexusWithNxm;
         var updateLinks = new InstalledUpdateLinks(_nexus, _logger, _shell.SetStatus, OpenInBrowser);
         LatestFile? latest = null;
@@ -209,11 +247,11 @@ public partial class InstalledViewModel
             latest = item.HasUpdate && _updateCache.TryGetValue(item.Mod.DirectoryPath, out var update)
                 ? update.Latest
                 : await _updateResolver.ResolveLatestAsync(match, gameDomain: domain);
-            if (!_allItems.Contains(item) || !SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) return false;
+            if (!TargetIsCurrent()) return null;
             if (latest is null)
             {
                 _shell.SetStatus($"「{item.Name}」没有可下载的 Nexus 文件。", StatusKind.Warning);
-                return false;
+                return null;
             }
 
             var file = latest.File;
@@ -221,11 +259,11 @@ public partial class InstalledViewModel
             var effectiveVersion = latest.EffectiveVersion;
             _logger.Info($"[Update] candidate file={file.Id} version={effectiveVersion} fileVersionId={version.GameScopedId}");
             var installed = await _updateResolver.ResolveInstalledAsync(item.Mod, domain, match, effectiveVersion, latest);
-            if (!_allItems.Contains(item) || !SameNexusTarget(item.NexusMatch, match) || item.NexusDomain != domain) return false;
+            if (!TargetIsCurrent()) return null;
             if (!installed.Confirmed)
             {
                 _shell.SetStatus("无法确认已安装的 Nexus 文件版本，请稍后重试。", StatusKind.Warning);
-                return false;
+                return null;
             }
             if (!VersionText.IsNewer(effectiveVersion, installed.Version))
             {
@@ -233,11 +271,11 @@ public partial class InstalledViewModel
                 RefreshUpdateSummary();
                 if (!HasUpdates) UpdateSummary = "已是最新版本。";
                 _shell.SetStatus($"「{item.Name}」已是最新版本。", StatusKind.Info);
-                return false;
+                return null;
             }
 
             var link = await updateLinks.GetOrOpenFilePageAsync(domain, match, latest, item.Name, useNxm);
-            if (link is null) return false;
+            if (link is null) return null;
 
             if (askConfirmation)
             {
@@ -245,16 +283,16 @@ public partial class InstalledViewModel
                     "更新模组",
                     $"「{item.Name}」已安装 {item.Mod.VersionLabel}，将更新到 {VersionText.Label(effectiveVersion)}。\n\n下载后替换旧包；更新失败会尝试回滚。",
                     showBackupOption: true);
-                if (choice is null) return false;
+                if (choice is null) return null;
                 backup = choice.Backup;
             }
 
-            Directory.CreateDirectory(AppPaths.DownloadsDirectory);
+            Directory.CreateDirectory(_downloadsDirectory);
             var extension = Path.GetExtension(new Uri(link.Url).AbsolutePath);
             if (string.IsNullOrWhiteSpace(extension) || extension.Length > 8) extension = ".zip";
             var fileName = PathSafety.GetSafeFileName(
                 $"{item.Name}-{effectiveVersion}-{DateTime.Now:HHmmss}{extension}");
-            var destination = Path.Combine(AppPaths.DownloadsDirectory, fileName);
+            var destination = Path.Combine(_downloadsDirectory, fileName);
 
             _shell.ReportProgress($"正在下载「{item.Name}」{VersionText.Label(effectiveVersion)}…");
             _logger.Info($"[Update] downloading from {new Uri(link.Url).Host} -> {destination}");
@@ -263,9 +301,10 @@ public partial class InstalledViewModel
             if (!download.Success)
             {
                 _shell.SetStatus(download.Message, StatusKind.Error);
-                return false;
+                return null;
             }
 
+            if (!TargetIsCurrent()) return null;
             var source = PackageSource.Nexus(
                 item.Name,
                 domain,
@@ -287,7 +326,7 @@ public partial class InstalledViewModel
                 result.Success
                     ? result.Warning ? StatusKind.Warning : StatusKind.Success
                     : StatusKind.Error);
-            return result.Success;
+            return result;
         }
         catch (NexusApiException exception)
         {
@@ -295,12 +334,12 @@ public partial class InstalledViewModel
             _shell.SetStatus(exception.Message, StatusKind.Error);
             if (exception.StatusCode is 401 or 403)
                 await updateLinks.TryOpenFilePageAsync(domain, match, latest, useNxm);
-            return false;
+            return null;
         }
         catch (Exception exception)
         {
             _shell.SetStatus($"更新「{item.Name}」失败：{exception.Message}", StatusKind.Error);
-            return false;
+            return null;
         }
     }
 

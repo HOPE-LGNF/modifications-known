@@ -81,29 +81,7 @@ public sealed class BepInExModManager : IModManager
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var dllFiles = EnumerateDllFiles(directory).ToList();
-            if (dllFiles.Count == 0) continue;
-
-            var manifest = ReadManifest(directory);
-            var plugins = dllFiles.Select(ReadPlugin).ToList();
-            var comparison = manifest.Manifest is null
-                ? new ManifestComparison([], [], [])
-                : CompareManifest(directory, manifest.Manifest);
-
-            mods.Add(new InstalledMod
-            {
-                PackageId = Path.GetFileName(directory),
-                DirectoryPath = directory,
-                Plugins = plugins,
-                Manifest = manifest.Manifest,
-                ManifestState = manifest.State,
-                ManifestError = manifest.Error,
-                CanAdopt = manifest.State == PackageManifestState.Unmanaged,
-                MissingFiles = comparison.Missing,
-                ModifiedFiles = comparison.Modified,
-                UnexpectedFiles = comparison.Unexpected,
-                CanDeleteWhole = true
-            });
+            if (ReadPackage(directory) is { } mod) mods.Add(mod);
         }
 
         // A managed package may own a plugins-root DLL as an auxiliary file
@@ -146,6 +124,33 @@ public sealed class BepInExModManager : IModManager
         return mods
             .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    internal static InstalledMod? ReadPackage(string directory)
+    {
+        var dllFiles = EnumerateDllFiles(directory).ToList();
+        if (dllFiles.Count == 0) return null;
+
+        var manifest = ReadManifest(directory);
+        var plugins = dllFiles.Select(ReadPlugin).ToList();
+        var comparison = manifest.Manifest is null
+            ? new ManifestComparison([], [], [])
+            : CompareManifest(directory, manifest.Manifest);
+
+        return new InstalledMod
+        {
+            PackageId = Path.GetFileName(directory),
+            DirectoryPath = directory,
+            Plugins = plugins,
+            Manifest = manifest.Manifest,
+            ManifestState = manifest.State,
+            ManifestError = manifest.Error,
+            CanAdopt = manifest.State == PackageManifestState.Unmanaged,
+            MissingFiles = comparison.Missing,
+            ModifiedFiles = comparison.Modified,
+            UnexpectedFiles = comparison.Unexpected,
+            CanDeleteWhole = true
+        };
     }
 
     private static (PackageManifest? Manifest, PackageManifestState State, string? Error) ReadManifest(string directory)

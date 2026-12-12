@@ -34,6 +34,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
     private readonly ThumbnailService _thumbnails;
     private readonly GameProcessMonitor _processMonitor;
     private readonly IFileDownloader _downloader;
+    private readonly string _downloadsDirectory;
     private readonly PackageUpdateService _updates;
     private readonly ModUpdateResolver _updateResolver;
     private readonly InstalledUpdateBatch _updateBatch;
@@ -47,9 +48,22 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
     private int _checkRevision;
     private bool _premiumUpdates;
     private int _refreshGeneration;
+    private CancellationToken _activation = new(canceled: true);
+    private CancellationToken _scanToken;
+    private Task _scan = Task.CompletedTask;
+    private bool _needsScan = true;
 
-    [ObservableProperty]
-    private bool _isBusy;
+    private bool _isWriting;
+    private bool _isScanning;
+
+    public bool IsBusy
+    {
+        get => _isWriting || _isScanning;
+        private set
+        {
+            if (SetProperty(ref _isWriting, value)) RefreshCommand.NotifyCanExecuteChanged();
+        }
+    }
 
     [ObservableProperty]
     private bool _isCheckingUpdates;
@@ -166,7 +180,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         ModUpdateResolver updateResolver,
         NxmProtocolRegistrar nxmRegistrar,
         IAppLogger logger,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        string? downloadsDirectory = null)
     {
         _shell = shell;
         _operations = operations;
@@ -181,82 +196,123 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
         _thumbnails = thumbnails;
         _processMonitor = processMonitor;
         _shell.ModsChanged += packageNames =>
-            Dispatcher.UIThread.Post(() => OnModsChanged(packageNames));
+        {
+            var installation = _shell.Game.Selected;
+            if (Dispatcher.UIThread.CheckAccess()) OnModsChanged(installation, packageNames);
+            else Dispatcher.UIThread.Post(() => OnModsChanged(installation, packageNames));
+        };
         _downloader = downloader;
+        _downloadsDirectory = downloadsDirectory ?? AppPaths.DownloadsDirectory;
         _updates = updates;
         _updateResolver = updateResolver;
         _checkClock = clock ?? TimeProvider.System;
         _updateBatch = new InstalledUpdateBatch(nexus, updateResolver, _checkClock);
         _nxmRegistrar = nxmRegistrar;
         _logger = logger;
-        _shell.Game.Changed += (_, _) => _ = RefreshAsync();
+        _nexusSettings = (settings.Current.NexusApiKey, settings.Current.NexusGameDomain);
+        settings.Changed += (_, _) =>
+        {
+            if (Dispatcher.UIThread.CheckAccess()) OnNexusSettingsChanged();
+            else Dispatcher.UIThread.Post(OnNexusSettingsChanged);
+        };
+        _shell.Game.Changed += (_, _) =>
+        {
+            if (!PathEquals(PluginsPath, _shell.Game.Selected?.PluginsDirectory))
+                ClearInstallation();
+            _ = RefreshIfActiveAsync();
+        };
     }
+
+    internal event Action? ScanStarted;
+    internal event Action<GameInstallation, IReadOnlyList<InstalledMod>>? Scanned;
 
     public ObservableCollection<InstalledModItemViewModel> Mods { get; } = [];
 
     public ObservableCollection<ModGroup> Groups { get; } = [];
 
-    public Task OnActivatedAsync(CancellationToken cancellationToken = default) =>
-        IsCheckingUpdates || IsBusy && !_scanToken.IsCancellationRequested
-            ? Task.CompletedTask : RefreshCoreAsync(cancellationToken);
-
-    private CancellationToken _scanToken;
-
-    [RelayCommand]
-    private Task RefreshAsync() => RefreshCoreAsync();
-
-    private async Task RefreshCoreAsync(CancellationToken token = default)
+    public Task OnActivatedAsync(CancellationToken cancellationToken = default)
     {
+        _activation = cancellationToken;
+        if (!_scan.IsCompleted && !_scanToken.IsCancellationRequested) return _scan;
+        return !_needsScan && (IsCheckingUpdates || _isWriting)
+            ? Task.CompletedTask : RefreshCoreAsync(cancellationToken);
+    }
+
+    private async Task RefreshIfActiveAsync()
+    {
+        _needsScan = true;
+        var token = _activation;
+        if (token.IsCancellationRequested)
+        {
+            // A pending manual/operation scan can outlive navigation. The next
+            // activation must not join or publish that older snapshot.
+            ++_refreshGeneration;
+            _scan = Task.CompletedTask;
+            SetProperty(ref _isScanning, false, nameof(IsBusy));
+            return;
+        }
+        try { await RefreshCoreAsync(token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { _shell.SetStatus($"刷新模组失败：{ex.Message}", StatusKind.Error); }
+    }
+
+    private void ClearInstallation()
+    {
+        CancelUpdateCheck();
+        _allItems.Clear();
+        _updateCache.Clear();
+        RefreshUpdateSummary(resetMessage: true);
+        ApplyFilter();
+        Groups.Clear();
+        SelectedGroup = null;
+        IsModified = false;
+        CountLabel = "0";
+        EnabledLabel = "0";
+        HasGame = false;
+        BepInExMissing = false;
+        PluginsPath = "—";
+        EmptyMessage = "尚未选择游戏安装。请先在设置中检测游戏。";
+    }
+
+    private bool CanRefresh => !_isWriting;
+
+    [RelayCommand(CanExecute = nameof(CanRefresh))]
+    private Task RefreshAsync() => CanRefresh ? RefreshCoreAsync() : Task.CompletedTask;
+
+    private Task RefreshCoreAsync(CancellationToken token = default) => _scan = ScanAsync(token);
+
+    private async Task ScanAsync(CancellationToken token)
+    {
+        _needsScan = true;
         _scanToken = token;
         // A scan belongs to the installation selected when it starts. A newer
         // scan supersedes it; the old result must never be painted over the new
         // selection.
         var installation = _shell.Game.Selected;
         var generation = ++_refreshGeneration;
+        ScanStarted?.Invoke();
         var resetSummary = IsCheckingUpdates || !PathEquals(PluginsPath, installation?.PluginsDirectory);
         CancelUpdateCheck();
-        IsBusy = true;
+        SetProperty(ref _isScanning, true, nameof(IsBusy));
         try
         {
-            if (installation is null)
+            if (installation is null || !installation.HasPluginsDirectory)
             {
-                if (generation != _refreshGeneration) return;
-                _allItems.Clear();
-                _updateCache.Clear();
-                RefreshUpdateSummary(resetMessage: true);
-                ApplyFilter();
-                Groups.Clear();
-                SelectedGroup = null;
-                IsModified = false;
-                HasGame = false;
-                BepInExMissing = false;
-                EmptyMessage = "尚未选择游戏安装。请先在设置中检测游戏。";
-                CountLabel = "0";
-                EnabledLabel = "0";
-                PluginsPath = "—";
+                ClearInstallation();
+                if (installation is not null)
+                {
+                    HasGame = true;
+                    PluginsPath = installation.PluginsDirectory;
+                    BepInExMissing = true;
+                    EmptyMessage = "没有找到 BepInEx/plugins。请先安装 BepInEx。";
+                    Scanned?.Invoke(installation, []);
+                }
                 return;
             }
 
             HasGame = true;
             PluginsPath = installation.PluginsDirectory;
-            BepInExMissing = !installation.HasPluginsDirectory;
-
-            if (!installation.HasPluginsDirectory)
-            {
-                if (generation != _refreshGeneration) return;
-                _allItems.Clear();
-                _updateCache.Clear();
-                RefreshUpdateSummary(resetMessage: true);
-                ApplyFilter();
-                EmptyMessage = "没有找到 BepInEx/plugins。请先安装 BepInEx。";
-                Groups.Clear();
-                SelectedGroup = null;
-                IsModified = false;
-                CountLabel = "0";
-                EnabledLabel = "0";
-                return;
-            }
-
+            BepInExMissing = false;
             var mods = await _operations.ScanAsync(installation, token);
 
             if (token.IsCancellationRequested || generation != _refreshGeneration
@@ -281,6 +337,8 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                 ? "插件目录还是空的。去「模组发现」看看，或手动放入 BepInEx/plugins。"
                 : string.Empty;
 
+            _needsScan = false;
+            Scanned?.Invoke(installation, mods);
             _ = MatchAndLoadThumbnailsAsync(generation);
         }
         finally
@@ -288,7 +346,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (generation == _refreshGeneration)
             {
                 _scanToken = default;
-                IsBusy = false;
+                SetProperty(ref _isScanning, false, nameof(IsBusy));
             }
         }
     }
@@ -337,6 +395,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
             var action = mod.IsEnabled ? "禁用" : "启用";
             var result = await _operations.SetEnabledAsync(installation, mod, !mod.IsEnabled);
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
             if (result.Success) MarkModifiedIfNeeded();
             _shell.SetStatus(
                 result.Success ? $"已{action}「{mod.Name}」。" : $"{action}「{mod.Name}」失败：{result.Message}",
@@ -411,6 +470,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             var source = sidecar?.ToPackageSource();
 
             var result = await _operations.AdoptAsync(installation, mod, source);
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             await RefreshCoreAsync();
         }
@@ -447,6 +507,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (!EnsureGameNotRunning(installation, "解除托管")) return;
 
             var result = await _operations.UninstallManagedAsync(installation, mod);
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
             if (result.Success) InvalidateUpdate(mod.PackageId);
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             await RefreshCoreAsync();
@@ -481,6 +542,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (!EnsureGameNotRunning(installation, "删除模组目录")) return;
 
             var result = await _operations.DeleteWholePackageAsync(installation, mod);
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
             if (result.Success) InvalidateUpdate(mod.PackageId);
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             await RefreshCoreAsync();
@@ -557,7 +619,22 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
 
     public async Task InstallArchivesAsync(IReadOnlyList<string> paths)
     {
-        if (IsBusy || paths.Count == 0 || !EnsureInstallTarget(out var installation)) return;
+        if (_isWriting || paths.Count == 0 || !EnsureInstallTarget(out var installation)) return;
+        // Shell can deliver a drop before the first activation or while it is scanning.
+        // Replacement detection must never use another installation's package list.
+        try
+        {
+            if (!_scan.IsCompleted) await _scan;
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
+            if (_needsScan) await RefreshCoreAsync();
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            _shell.SetStatus($"无法检查已安装模组：{ex.Message}", StatusKind.Error);
+            return;
+        }
+        if (_needsScan || IsBusy || !ReferenceEquals(installation, _shell.Game.Selected)) return;
         if (!EnsureGameNotRunning(installation, "安装模组")) return;
 
         IsBusy = true;
@@ -568,6 +645,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             foreach (var path in paths)
             {
                 var inspection = await _operations.InspectArchiveAsync(path);
+                if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
                 var archived = inspection.Packages.Count == 1 ? inspection.Packages[0] : null;
                 var installed = archived is null
                     ? null
@@ -598,6 +676,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                         "更新模组",
                         $"检测到已安装「{installed.Name}」{VersionText.Label(release.Version)}。\n\n将使用本地归档 {Path.GetFileName(path)} 更新到 {VersionText.Label(archived.Version)}。旧版本可备份，失败会尝试恢复。",
                         showBackupOption: true);
+                    if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
                     if (choice is null) continue;
 
                     var replacement = (installed.Source ?? PackageSource.Local) with { Version = archived.Version, FileId = null, FileIdKind = null };
@@ -617,6 +696,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                     last = await _operations.InstallArchiveAsync(installation, path);
                 }
 
+                if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
                 foreach (var package in last.Packages.Where(package => package.Success))
                     InvalidateUpdate(package.PackageName);
                 if (!last.AllSucceeded) failures.Add($"{Path.GetFileName(path)}：{last.Message}");
@@ -641,7 +721,7 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                     StatusKind.Warning);
             }
 
-            await RefreshCoreAsync();
+            if (last is not null) await RefreshCoreAsync();
         }
         finally
         {
@@ -697,13 +777,14 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
                 else failures.Add($"{item.Name}: {result.Message}");
             }
 
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return;
             if (changed) MarkModifiedIfNeeded();
             _shell.SetStatus(
                 failures.Count == 0
                     ? (enabled ? "已启用全部模组。" : "已禁用全部模组。")
                     : $"部分操作失败：{string.Join("；", failures)}",
                 failures.Count == 0 ? StatusKind.Success : StatusKind.Warning);
-            await RefreshCoreAsync();
+            if (changed || failures.Count != 0) await RefreshCoreAsync();
         }
         finally
         {
@@ -792,33 +873,39 @@ public partial class InstalledViewModel : ObservableObject, IAsyncPage
             if (!confirmed) return false;
         }
 
-        SelectedGroup = Groups.FirstOrDefault(candidate => candidate.Id == group.Id) ?? group;
-        IsModified = false;
-
-        var failures = await ApplyGroupStateAsync(installation, SelectedGroup);
-        _shell.SetStatus(
-            failures.Count == 0
-                ? $"已切换到 Mod 组「{SelectedGroup.Name}」并应用其启用快照。"
-                : $"已切换到 Mod 组「{SelectedGroup.Name}」，但部分包失败：{string.Join("；", failures)}",
-            failures.Count == 0 ? StatusKind.Success : StatusKind.Warning);
-        return true;
-    }
-
-    private async Task<List<string>> ApplyGroupStateAsync(GameInstallation installation, ModGroup group)
-    {
-        var enabledIds = group.EnabledPackageIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var failures = new List<string>();
-        foreach (var item in _allItems.ToList())
+        if (!ReferenceEquals(installation, _shell.Game.Selected) || IsBusy) return false;
+        var selected = Groups.FirstOrDefault(candidate => candidate.Id == group.Id) ?? group;
+        SelectedGroup = selected;
+        IsBusy = true;
+        try
         {
-            var desired = enabledIds.Contains(item.Mod.PackageId);
-            if (item.Mod.IsEnabled == desired) continue;
-            var result = await _operations.SetEnabledAsync(installation, item.Mod, desired);
-            if (!result.Success) failures.Add($"{item.Name}: {result.Message}");
-        }
+            var enabledIds = selected.EnabledPackageIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var failures = new List<string>();
+            var attempted = false;
+            foreach (var item in _allItems.ToList())
+            {
+                var desired = enabledIds.Contains(item.Mod.PackageId);
+                if (item.Mod.IsEnabled == desired) continue;
+                attempted = true;
+                var result = await _operations.SetEnabledAsync(installation, item.Mod, desired);
+                if (!ReferenceEquals(installation, _shell.Game.Selected)) return false;
+                if (!result.Success) failures.Add($"{item.Name}: {result.Message}");
+            }
 
-        if (failures.Count == 0) IsModified = false;
-        await RefreshCoreAsync();
-        return failures;
+            IsModified = failures.Count != 0;
+            if (attempted) await RefreshCoreAsync();
+            if (!ReferenceEquals(installation, _shell.Game.Selected)) return false;
+            _shell.SetStatus(
+                failures.Count == 0
+                    ? $"已切换到 Mod 组「{selected.Name}」并应用其启用快照。"
+                    : $"已切换到 Mod 组「{selected.Name}」，但部分包失败：{string.Join("；", failures)}",
+                failures.Count == 0 ? StatusKind.Success : StatusKind.Warning);
+            return true;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]

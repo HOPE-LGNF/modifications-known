@@ -113,6 +113,35 @@ public sealed class ArchiveModInstallerTests
     }
 
     [Fact]
+    public async Task Staged_validation_can_reject_an_install_before_any_package_or_auxiliary_changes()
+    {
+        using var temp = new TempDirectory();
+        var game = CreateInstallation(temp.Path);
+        Directory.CreateDirectory(game.PluginsDirectory);
+        var archive = CreateArchive(temp, "staged.zip", ("BepInEx/plugins/A/A.dll", "new"),
+            ("BepInEx/plugins/Core.dll", "shared"));
+        var target = Path.Combine(game.PluginsDirectory, "A");
+        var auxiliary = Path.Combine(game.PluginsDirectory, "Core.dll");
+        var options = new ArchiveInstallOptions("A", AllowAuxiliaryFiles: true)
+        {
+            PrepareStagedPackage = (directory, expected) =>
+            {
+                Assert.False(Directory.Exists(target));
+                Assert.False(File.Exists(auxiliary));
+                Assert.True(PackageManifestReader.TryRead(directory, out var actual, out _));
+                Assert.Equal(expected.LocalId, actual!.LocalId);
+                throw new InvalidDataException("validation rejected");
+            }
+        };
+
+        var result = await new ArchiveModInstaller().InstallArchiveAsync(game, archive, options: options);
+
+        Assert.False(result.Success);
+        Assert.Contains("validation rejected", result.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(game.PluginsDirectory));
+    }
+
+    [Fact]
     public async Task RejectsLooseRootDllWithoutAuxiliaryOption()
     {
         using var temp = new TempDirectory();
