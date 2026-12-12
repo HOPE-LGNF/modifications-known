@@ -153,6 +153,98 @@ public sealed class TabPresentationTests(ITestOutputHelper output)
         }
     }
 
+    [AvaloniaFact]
+    public void ReactivationRestoresOffscreenFocusWithoutScrollingAndKeepsTabAndSettingsLinksWorking()
+    {
+        var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        try
+        {
+            window.Show();
+            shell.NavigateSettings("save-cards");
+            Dispatcher.UIThread.RunJobs();
+            var settings = window.GetVisualDescendants().OfType<SettingsView>().Single();
+            var scroll = settings.GetVisualDescendants().OfType<ScrollViewer>().First();
+            var artwork = settings.FindControl<ComboBox>("SaveArtworkPicker")!;
+            Assert.True(scroll.Offset.Y > 0);
+            Assert.True(artwork.Focus(NavigationMethod.Pointer));
+            scroll.Offset = default;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(artwork.TranslatePoint(default, scroll)!.Value.Y > scroll.Viewport.Height);
+
+            Reactivate(window);
+            Assert.True(artwork.IsFocused);
+            Assert.Equal(0, scroll.Offset.Y);
+
+            window.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+            window.KeyReleaseQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(settings.FindControl<ComboBox>("SaveCharacterPicker")!.IsFocused);
+            Assert.True(scroll.Offset.Y > 0);
+            scroll.Offset = default;
+            shell.NavigateSettings("save-cards");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(scroll.Offset.Y > 0);
+        }
+        finally
+        {
+            shell.Shutdown();
+            HeadlessWindowHost.Close(window);
+        }
+    }
+
+    [AvaloniaFact]
+    public void ReactivationKeepsTheReadingPositionAndTheClickedTextBoxReadyForInput()
+    {
+        var shell = CreateShell();
+        var window = new MainWindow { DataContext = shell };
+        try
+        {
+            window.Show();
+            shell.NavigateTo("settings");
+            Dispatcher.UIThread.RunJobs();
+            var settings = window.GetVisualDescendants().OfType<SettingsView>().Single();
+            var domain = settings.GetVisualDescendants().OfType<TextBox>().Single(box => box.Watermark == "scavprototype");
+            var scroll = settings.GetVisualDescendants().OfType<ScrollViewer>().First();
+            var point = domain.TranslatePoint(new Point(12, 12), window)!.Value;
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Assert.True(domain.IsFocused);
+            window.KeyTextInput("x");
+            Dispatcher.UIThread.RunJobs();
+            var draft = domain.Text!;
+            Assert.Contains("x", draft);
+            scroll.ScrollToEnd();
+            Dispatcher.UIThread.RunJobs();
+            var before = scroll.Offset;
+            Assert.True(domain.TranslatePoint(default, scroll)!.Value.Y < 0);
+
+            Reactivate(window);
+            Assert.Equal(before, scroll.Offset);
+            Assert.True(domain.IsFocused);
+            Assert.Equal(draft, domain.Text);
+            window.KeyTextInput("y");
+            Assert.Contains("y", domain.Text);
+        }
+        finally
+        {
+            shell.Shutdown();
+            HeadlessWindowHost.Close(window);
+        }
+    }
+
+    private static void Reactivate(Window window)
+    {
+        // Headless posts Deactivated on Hide, but needs an explicit loss of keyboard focus.
+        window.Hide();
+        Dispatcher.UIThread.RunJobs();
+        window.FocusManager!.ClearFocus();
+        Assert.Null(window.FocusManager.GetFocusedElement());
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(window.IsActive);
+    }
+
     private sealed class DelayedSearch : INexusModsClient
     {
         internal record Request(CancellationToken Token, bool Arranged, TaskCompletionSource<NexusSearchResult> Response);

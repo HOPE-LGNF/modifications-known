@@ -193,7 +193,15 @@
             </Grid>
         </Grid>
 
-        <views:TabPageHost Name="PageHost" Grid.Row="1" Margin="24,20" />
+        <views:TabPageHost Name="PageHost" Grid.Row="1" Margin="24,20">
+            <views:TabPageHost.Styles>
+                <!-- Avalonia restores the previous focus before setting IsActive. Keep the page
+                     in place during that restore, then let Tab scroll focused controls as usual. -->
+                <Style Selector=":is(Window)[IsActive=False] ScrollViewer">
+                    <Setter Property="BringIntoViewOnFocusChange" Value="False" />
+                </Style>
+            </views:TabPageHost.Styles>
+        </views:TabPageHost>
 
         <Border Grid.Row="2"
                 Padding="24,8"
