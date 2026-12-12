@@ -46,9 +46,11 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         _httpClient.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     }
 
-    public async Task<NexusSearchResult> SearchModsAsync(
-        string gameDomain,
-        NexusSearchQuery query,
+    public Task<NexusSearchResult> SearchModsAsync(string gameDomain, NexusSearchQuery query,
+        CancellationToken cancellationToken = default) =>
+        TestConnectionAsync(gameDomain, query, _apiKeyProvider() ?? string.Empty, cancellationToken);
+
+    public async Task<NexusSearchResult> TestConnectionAsync(string gameDomain, NexusSearchQuery query, string draftKey,
         CancellationToken cancellationToken = default)
     {
         query = query.Normalize();
@@ -56,19 +58,20 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
 
         try
         {
-            return await SearchModsGraphQlAsync(gameDomain, query, cancellationToken);
+            return await SearchModsGraphQlAsync(gameDomain, query, draftKey, cancellationToken);
         }
         catch (NexusApiException ex) when (ex.StatusCode != 429)
         {
             // v3 is the documented API; keep it as a fallback if the GraphQL
             // search shape changes. Text filtering is then page-local.
-            return await SearchModsV3Async(gameDomain, query, cancellationToken);
+            return await SearchModsV3Async(gameDomain, query, draftKey, cancellationToken);
         }
     }
 
     private async Task<NexusSearchResult> SearchModsGraphQlAsync(
         string gameDomain,
         NexusSearchQuery query,
+        string apiKey,
         CancellationToken cancellationToken)
     {
         var filter = new Dictionary<string, object?>
@@ -129,7 +132,6 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json")
         };
 
-        var apiKey = _apiKeyProvider();
         if (!string.IsNullOrWhiteSpace(apiKey))
             request.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
 
@@ -169,6 +171,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
     private async Task<NexusSearchResult> SearchModsV3Async(
         string gameDomain,
         NexusSearchQuery query,
+        string apiKey,
         CancellationToken cancellationToken)
     {
         var payload = new
@@ -201,7 +204,7 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             HttpMethod.Post,
             "mods/search",
             payload,
-            cancellationToken);
+            cancellationToken, apiKey);
 
         var mods = envelope.Data?.Mods.Select(MapSummary).ToList() ?? [];
         if (!string.IsNullOrWhiteSpace(query.Text))
@@ -459,13 +462,16 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
             .ToList() ?? [];
     }
 
-    public async Task<NexusAccountStatus> GetAccountStatusAsync(CancellationToken cancellationToken = default)
+    public Task<NexusAccountStatus> GetAccountStatusAsync(CancellationToken cancellationToken = default) =>
+        TestAccountAsync(_apiKeyProvider() ?? string.Empty, cancellationToken);
+
+    public async Task<NexusAccountStatus> TestAccountAsync(string draftKey, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
             LegacyBaseAddress + "users/validate.json");
 
-        var apiKey = _apiKeyProvider();
+        var apiKey = draftKey;
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new NexusApiException("未配置 Nexus API Key。", 401);
 
@@ -559,11 +565,12 @@ public sealed class NexusModsClient : INexusModsClient, IDisposable
         HttpMethod method,
         string relativePath,
         object? payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? requestKey = null)
     {
         using var request = new HttpRequestMessage(method, relativePath);
 
-        var apiKey = _apiKeyProvider();
+        var apiKey = requestKey ?? _apiKeyProvider();
         if (!string.IsNullOrWhiteSpace(apiKey))
             request.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
 

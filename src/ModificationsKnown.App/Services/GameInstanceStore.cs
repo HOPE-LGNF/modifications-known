@@ -93,6 +93,7 @@ public sealed class GameInstanceStore
                 installation.Profile.SteamAppId,
                 installation.ExecutablePath);
 
+            if (existing == saved) return;
             if (index >= 0) list[index] = saved;
             else list.Add(saved);
 

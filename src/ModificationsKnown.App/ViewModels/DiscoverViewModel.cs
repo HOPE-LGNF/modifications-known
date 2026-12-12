@@ -277,11 +277,39 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         ? string.Empty
         : $"https://www.nexusmods.com/{_settings.Current.NexusGameDomain}/mods/{SelectedCard.Summary.GameScopedId}";
 
+    private (string Domain, int PageSize, bool Adult, string Key) SearchScope =>
+        (_settings.Current.NexusGameDomain, Math.Clamp(_settings.Current.PageSize, 1, 100),
+            _settings.Current.IncludeAdultMods, _settings.Current.NexusApiKey);
+    private (string Domain, int PageSize, bool Adult, string Key)? _requestedScope;
+    private bool _hasResults;
+    private int _listGeneration;
+
     public Task OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         ApiKeyMissing = !HasApiKey;
         RefreshNxmStatus();
-        return Mods.Count > 0 ? Task.CompletedTask : LoadPageAsync(cancellationToken);
+        OnPropertyChanged(nameof(HasApiKey));
+        if (_requestedScope is { } old && old != SearchScope)
+        {
+            // A different catalog or account cannot reuse a previous detail or download URL.
+            ++_listGeneration;
+            IsLoading = false;
+            _hasResults = false;
+            CurrentPage = TotalPages = 1;
+            TotalCount = 0;
+            OnPropertyChanged(nameof(PageLabel));
+            _allCards.Clear();
+            Mods.Clear();
+            if (old.Domain != SearchScope.Domain || old.Adult != SearchScope.Adult || old.Key != SearchScope.Key)
+            {
+                ++_loadVersion;
+                IsDetailLoading = false;
+                ClearDetails(null);
+                HasNxmFallback = false;
+                _nxmFallbackUrl = null;
+            }
+        }
+        return _hasResults ? Task.CompletedTask : LoadPageAsync(cancellationToken);
     }
 
     partial void OnSelectedCategoryChanged(string value) => ApplyCategoryFilter();
@@ -312,12 +340,8 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         await LoadPageAsync();
     }
 
-    [RelayCommand]
-    private async Task SelectModAsync(ModCardViewModel? card)
+    private void ClearDetails(ModCardViewModel? card)
     {
-        if (card is null) return;
-        if (ReferenceEquals(card, SelectedCard) && Details is not null) return;
-
         SelectedCard = card;
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(HasNoSelection));
@@ -331,7 +355,15 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         SelectedFile = null;
         SelectedVersion = null;
         ShowFreeDownloadWhy = false;
+    }
 
+    [RelayCommand]
+    private async Task SelectModAsync(ModCardViewModel? card)
+    {
+        if (card is null) return;
+        if (ReferenceEquals(card, SelectedCard) && Details is not null) return;
+
+        ClearDetails(card);
         IsDetailLoading = true;
         var version = ++_loadVersion;
         try
@@ -346,7 +378,9 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
             HasLongDescription = details.DescriptionText.Length > 240;
             IsDescriptionExpanded = false;
             var imageUrl = details.GalleryUrls.FirstOrDefault() ?? card.Summary.ThumbnailUrl;
-            DetailImage = await _thumbnails.LoadAsync(imageUrl);
+            var image = await _thumbnails.LoadAsync(imageUrl);
+            if (version != _loadVersion) return;
+            DetailImage = image;
 
             var files = await _nexus.GetFilesAsync(card.Summary.Id);
             if (version != _loadVersion) return;
@@ -446,13 +480,17 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
     {
         if (IsLoading && !_listRequest.IsCancellationRequested) return;
         _listRequest = token;
+        var generation = ++_listGeneration;
+        var scope = SearchScope;
+        _requestedScope = scope;
+        _hasResults = false;
 
         ApiKeyMissing = !HasApiKey;
         IsLoading = true;
         var page = CurrentPage;
         try
         {
-            var pageSize = Math.Clamp(_settings.Current.PageSize, 1, 100);
+            var pageSize = scope.PageSize;
 
             var query = new NexusSearchQuery(
                 SearchText,
@@ -465,10 +503,11 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
                     3 => NexusModSort.Updated,
                     _ => NexusModSort.Endorsements
                 },
-                _settings.Current.IncludeAdultMods);
+                scope.Adult);
 
-            var result = await _nexus.SearchModsAsync(_settings.Current.NexusGameDomain, query, token);
-            if (token.IsCancellationRequested) return;
+            var result = await _nexus.SearchModsAsync(scope.Domain, query, token);
+            if (token.IsCancellationRequested || generation != _listGeneration || scope != SearchScope) return;
+            _hasResults = true;
             _allCards.Clear();
             foreach (var summary in result.Items)
             {
@@ -502,7 +541,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
                 : $"找到 {TotalCount} 个匹配模组 · 第 {CurrentPage} 页";
             OnPropertyChanged(nameof(PageLabel));
         }
-        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception) when (token.IsCancellationRequested || generation != _listGeneration || scope != SearchScope) { }
         catch (NexusApiException exception)
         {
             _shell.SetStatus(exception.Message, StatusKind.Error);
@@ -515,7 +554,7 @@ public partial class DiscoverViewModel : ObservableObject, IAsyncPage
         }
         finally
         {
-            if (_listRequest == token) IsLoading = false;
+            if (generation == _listGeneration) IsLoading = false;
         }
     }
 

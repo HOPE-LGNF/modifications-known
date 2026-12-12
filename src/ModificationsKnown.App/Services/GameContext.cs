@@ -114,10 +114,9 @@ public partial class GameContext : ObservableObject
 
         var built = Build(saved);
         var existing = Installations.FirstOrDefault(item => PathEquals(item.GameDirectory, built.GameDirectory));
-        if (existing is not null)
-            Installations[Installations.IndexOf(existing)] = built;
-        else
-            Installations.Add(built);
+        if (existing is null) Installations.Add(built);
+        else if (existing == built) built = existing;
+        else Installations[Installations.IndexOf(existing)] = built;
 
         Selected = built;
         return built;
@@ -131,12 +130,12 @@ public partial class GameContext : ObservableObject
         var previousPath = preferredPath ?? Selected?.GameDirectory;
         var previousId = preferredId ?? Selected?.Profile.Id;
 
-        Installations.Clear();
+        var discovered = new List<GameInstallation>();
         foreach (var record in saved)
         {
             try
             {
-                Installations.Add(Build(record));
+                discovered.Add(Build(record));
             }
             catch
             {
@@ -144,6 +143,20 @@ public partial class GameContext : ObservableObject
             }
         }
 
+        // The title-bar selector is two-way. Clearing its source transiently selects null,
+        // which used to discard the current Mod group and cached update results.
+        for (var index = 0; index < discovered.Count; index++)
+        {
+            var next = discovered[index];
+            var existing = Installations.FirstOrDefault(i => PathEquals(i.GameDirectory, next.GameDirectory));
+            if (existing is null) Installations.Insert(index, next);
+            else
+            {
+                if (Installations[index] != existing) Installations.Move(Installations.IndexOf(existing), index);
+                if (existing != next) Installations[index] = next;
+            }
+        }
+        while (Installations.Count > discovered.Count) Installations.RemoveAt(Installations.Count - 1);
         Selected = Installations.FirstOrDefault(installation =>
                        previousPath is not null && PathEquals(installation.GameDirectory, previousPath))
                    ?? Installations.FirstOrDefault(installation => installation.Profile.Id == previousId)
@@ -180,6 +193,21 @@ public partial class GameContext : ObservableObject
         };
     }
 
+    public void RefreshLoader(string gameDirectory)
+    {
+        var existing = Installations.FirstOrDefault(i => PathEquals(i.GameDirectory, gameDirectory));
+        if (existing is null) return;
+        var updated = existing with
+        {
+            HasBepInEx = Directory.Exists(existing.BepInExDirectory),
+            HasPluginsDirectory = Directory.Exists(existing.PluginsDirectory)
+        };
+        if (existing == updated) return;
+        var selected = existing == Selected;
+        Installations[Installations.IndexOf(existing)] = updated;
+        if (selected) Selected = updated;
+    }
+
     public bool SelectByPath(string gameDirectory)
     {
         var match = Installations.FirstOrDefault(installation =>
@@ -201,7 +229,6 @@ public partial class GameContext : ObservableObject
         if (wasSelected)
         {
             Selected = Installations.FirstOrDefault();
-            if (Selected is null) Changed?.Invoke(this, EventArgs.Empty);
         }
 
         return true;

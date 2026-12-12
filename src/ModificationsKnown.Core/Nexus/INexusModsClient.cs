@@ -39,6 +39,13 @@ public interface INexusModsClient
         NexusSearchQuery query,
         CancellationToken cancellationToken = default);
 
+    // Settings probes use draft values scoped to this request, never the shared settings object.
+    Task<NexusSearchResult> TestConnectionAsync(string gameDomain, NexusSearchQuery query, string draftKey,
+        CancellationToken cancellationToken = default) => SearchModsAsync(gameDomain, query, cancellationToken);
+
+    Task<NexusAccountStatus> TestAccountAsync(string draftKey, CancellationToken cancellationToken = default) =>
+        GetAccountStatusAsync(cancellationToken);
+
     /// <summary>v1 activity for 1d, 1w or 1m. Null means the feed is unavailable.</summary>
     Task<IReadOnlySet<string>?> GetRecentlyUpdatedIdsAsync(
         string gameDomain, string period, CancellationToken cancellationToken = default) =>

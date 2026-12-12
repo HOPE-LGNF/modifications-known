@@ -245,6 +245,36 @@ public sealed class TabPresentationTests(ITestOutputHelper output)
         Assert.True(window.IsActive);
     }
 
+    [AvaloniaFact]
+    public async Task DiscoveryReusesEmptyResultsUntilSearchSettingsChangeOrTheUserRefreshes()
+    {
+        var nexus = new DelayedSearch();
+        var shell = CreateShell(nexus);
+        try
+        {
+            shell.NavigateTo("discover");
+            var page = Assert.IsType<DiscoverViewModel>(shell.CurrentPage);
+            async Task CompleteAsync(Task action, int expected)
+            {
+                Assert.Equal(expected, nexus.Requests.Count);
+                nexus.Requests[^1].Response.TrySetResult(new([], 1, 24, 0));
+                await action;
+            }
+            await CompleteAsync(page.OnActivatedAsync(), 1);
+            shell.Settings.Current.PreventMultipleInstances = false;
+            await shell.Settings.SaveAsync();
+            await CompleteAsync(page.OnActivatedAsync(), 1);
+            shell.Settings.Current.IncludeAdultMods = true;
+            await CompleteAsync(page.OnActivatedAsync(), 2);
+            shell.Settings.Current.NexusGameDomain = "other";
+            await CompleteAsync(page.OnActivatedAsync(), 3);
+            shell.Settings.Current.PageSize = 48;
+            await CompleteAsync(page.OnActivatedAsync(), 4);
+            await CompleteAsync(page.RefreshCommand.ExecuteAsync(null), 5);
+        }
+        finally { shell.Shutdown(); }
+    }
+
     private sealed class DelayedSearch : INexusModsClient
     {
         internal record Request(CancellationToken Token, bool Arranged, TaskCompletionSource<NexusSearchResult> Response);

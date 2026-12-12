@@ -45,6 +45,7 @@ public sealed class SaveCardSettingsTests
             settings.Current.CompactSaveList = true;
             await page.SaveCommand.ExecuteAsync(null);
             Assert.Equal(1, settings.SaveCount);
+            Assert.Equal(0, shell.GameRefreshCount);
             Assert.True(settings.Current.CompactSaveList);
             Assert.Equal(new SaveCardPreferences(SaveCardArtwork.LayerIcon, SaveLayerFont.Interface, SaveCardCharacter.Dune),
                 settings.Current.SaveCardPreferences);
@@ -75,6 +76,54 @@ public sealed class SaveCardSettingsTests
         page.DiscardChangesCommand.Execute(null);
         Assert.Equal(SaveCardArtwork.CharacterLoading, page.SaveArtwork);
         Assert.False(page.HasUnsavedChanges);
+    }
+
+    [AvaloniaFact]
+    public async Task OnlyGamePathChangesAndExplicitDetectionRequestAScan()
+    {
+        var settings = new FakeAppSettingsService();
+        var shell = new FakeAppShell(settings);
+        using var monitor = new GameProcessMonitor(shell.Game);
+        var page = CreatePage(shell, monitor);
+        page.PreventMultipleInstances = !page.PreventMultipleInstances;
+        await page.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(0, shell.GameRefreshCount);
+        Assert.Equal(1, settings.SaveCount);
+        page.GamePath = Path.GetTempPath();
+        await page.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(1, shell.GameRefreshCount);
+        page.GamePath = $"  {page.GamePath}  ";
+        page.NexusDomain = "changed-domain";
+        await page.SaveCommand.ExecuteAsync(null);
+        Assert.Equal(1, shell.GameRefreshCount);
+        await page.RediscoverInstancesCommand.ExecuteAsync(null);
+        Assert.Equal(2, shell.GameRefreshCount);
+    }
+
+    [AvaloniaFact]
+    public async Task ReactivationAndSelectionPreserveUnchangedVersionRowsAndAliasDrafts()
+    {
+        var settings = new FakeAppSettingsService();
+        var shell = new FakeAppShell(settings);
+        using var monitor = new GameProcessMonitor(shell.Game);
+        var first = new ModificationsKnown.Core.Games.GameInstallation(ModificationsKnown.Core.Games.KnownGameProfiles.Full,
+            Path.Combine(Path.GetTempPath(), "full"), null, false, false);
+        var second = first with { GameDirectory = Path.Combine(Path.GetTempPath(), "other") };
+        shell.Game.Installations.Add(first);
+        shell.Game.Installations.Add(second);
+        shell.Game.Selected = first;
+        var page = CreatePage(shell, monitor);
+        var row = page.GameVersions.Single(v => v.IsCurrent);
+        row.Alias = "未保存的别名";
+        await page.OnActivatedAsync();
+        Assert.Contains(row, page.GameVersions);
+        shell.Game.Selected = second;
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Same(row, page.GameVersions.Single(v => v.Path == first.GameDirectory));
+        Assert.False(row.IsCurrent);
+        Assert.Equal("未保存的别名", row.Alias);
+        Assert.True(row.IsAliasDirty);
+        Assert.Equal(second, page.GameVersions.Single(v => v.IsCurrent).Installation);
     }
 
     private static SettingsViewModel CreatePage(FakeAppShell shell, GameProcessMonitor monitor) =>

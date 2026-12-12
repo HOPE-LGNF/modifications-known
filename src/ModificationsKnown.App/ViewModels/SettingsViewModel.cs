@@ -236,31 +236,33 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
     private void RefreshGameVersions()
     {
-        GameVersions.Clear();
+        var index = 0;
         foreach (var installation in _shell.Game.Installations
-                     .OrderByDescending(installation => installation.Profile.Edition)
-                     .ThenBy(installation => installation.DisplayLabel, StringComparer.OrdinalIgnoreCase))
+                     .OrderByDescending(game => game.Profile.Edition)
+                     .ThenBy(game => game.DisplayLabel, StringComparer.OrdinalIgnoreCase))
         {
-            var isCurrent = string.Equals(
-                _shell.Game.Selected?.GameDirectory,
-                installation.GameDirectory,
-                StringComparison.OrdinalIgnoreCase);
-            GameVersions.Add(new GameVersionRow(
-                installation,
-                isCurrent,
-                SaveVersionAliasAsync,
-                InstallLoaderAsync,
-                UninstallBepInExAsync,
-                OpenBepInExDownloadAsync,
-                DeleteVersionAsync)
+            // Reuse the row (including a partially typed alias) across selection and tab changes.
+            var row = GameVersions.FirstOrDefault(r => string.Equals(r.Path, installation.GameDirectory,
+                StringComparison.OrdinalIgnoreCase));
+            if (row is null || row.Installation != installation)
             {
-                IsRunning = _processMonitor.IsRunning(installation),
-                IsHighlighted = isCurrent
-                                 && string.Equals(RequestedFocus, "bepinex", StringComparison.OrdinalIgnoreCase)
-            });
+                var replacement = new GameVersionRow(installation, false, SaveVersionAliasAsync,
+                    InstallLoaderAsync, UninstallBepInExAsync, OpenBepInExDownloadAsync, DeleteVersionAsync);
+                if (row is null) GameVersions.Insert(index, replacement);
+                else
+                {
+                    if (row.IsAliasDirty && row.Installation.Alias == installation.Alias) replacement.Alias = row.Alias;
+                    GameVersions[GameVersions.IndexOf(row)] = replacement;
+                }
+                row = replacement;
+            }
+            if (GameVersions[index] != row) GameVersions.Move(GameVersions.IndexOf(row), index);
+            row.IsCurrent = installation == _shell.Game.Selected;
+            row.IsRunning = _processMonitor.IsRunning(installation);
+            row.IsHighlighted = row.IsCurrent && string.Equals(RequestedFocus, "bepinex", StringComparison.OrdinalIgnoreCase);
+            index++;
         }
-
-        UpdateRunningStates();
+        while (GameVersions.Count > index) GameVersions.RemoveAt(GameVersions.Count - 1);
         var current = _shell.Game.Selected;
         InstanceHint = GameVersions.Count == 0
             ? "还没有添加版本。点“添加实例”选择游戏目录或可执行文件。"
@@ -278,19 +280,19 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             row.IsRunning = _processMonitor.IsRunning(row.Installation);
     }
 
-    private async Task SaveVersionAliasAsync(GameVersionRow row)
+    private Task SaveVersionAliasAsync(GameVersionRow row)
     {
         var alias = row.Alias.Trim();
         if (string.IsNullOrWhiteSpace(alias))
         {
             _shell.SetStatus("版本名称不能为空。", StatusKind.Warning);
-            return;
+            return Task.CompletedTask;
         }
 
         _shell.Game.Rename(row.Path, alias);
-        await _settings.SaveAsync();
         RefreshGameVersions();
         _shell.SetStatus($"版本已重命名为「{alias}」。", StatusKind.Success);
+        return Task.CompletedTask;
     }
 
     private async Task DeleteVersionAsync(GameVersionRow row)
@@ -456,7 +458,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             if (result.Success)
             {
-                await _shell.RefreshGameAsync();
+                _shell.Game.RefreshLoader(row.Path);
                 RefreshGameVersions();
             }
         }
@@ -494,7 +496,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             _shell.SetStatus(result.Message, result.Success ? StatusKind.Success : StatusKind.Error);
             if (result.Success)
             {
-                await _shell.RefreshGameAsync();
+                _shell.Game.RefreshLoader(row.Path);
                 RefreshGameVersions();
             }
         }
@@ -590,7 +592,11 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         IsBusy = true;
         try
         {
-            _settings.Current.GamePath = NormalizeGamePath(GamePath);
+            var previousPath = _settings.Current.GamePath;
+            var nextPath = NormalizeGamePath(GamePath);
+            var pathChanged = !string.Equals(previousPath, nextPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            _settings.Current.GamePath = nextPath;
             _settings.Current.NexusApiKey = NexusApiKey.Trim();
             _settings.Current.NexusGameDomain = NormalizeDomain(NexusDomain);
             _settings.Current.PageSize = Math.Clamp(PageSize, 1, 100);
@@ -607,12 +613,13 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             }
             catch
             {
+                _settings.Current.GamePath = previousPath;
                 _settings.Current.SaveCardPreferences = previousPreferences;
                 throw;
             }
             OnPropertyChanged(nameof(HasUnsavedChanges));
             _shell.SetStatus("设置已保存。", StatusKind.Success);
-            await _shell.RefreshGameAsync();
+            if (pathChanged) await _shell.RefreshGameAsync();
         }
         catch (Exception exception)
         {
@@ -631,14 +638,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         ConnectionStatus = "正在测试 Nexus API…";
         try
         {
-            _settings.Current.NexusApiKey = NexusApiKey.Trim();
-            _settings.Current.NexusGameDomain = string.IsNullOrWhiteSpace(NexusDomain)
-                ? "scavprototype"
-                : NexusDomain.Trim();
-
-            var result = await _nexus.SearchModsAsync(
-                _settings.Current.NexusGameDomain,
-                new NexusSearchQuery(PageSize: 1, IncludeAdult: IncludeAdultMods));
+            var result = await _nexus.TestConnectionAsync(NormalizeDomain(NexusDomain),
+                new NexusSearchQuery(PageSize: 1, IncludeAdult: IncludeAdultMods), NexusApiKey.Trim());
 
             ConnectionStatus = $"连接成功，找到 {result.TotalCount} 个模组。";
             _shell.SetStatus(ConnectionStatus, StatusKind.Success);
@@ -666,8 +667,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         AccountStatus = "正在查询 Nexus 账号…";
         try
         {
-            _settings.Current.NexusApiKey = NexusApiKey.Trim();
-            var status = await _nexus.GetAccountStatusAsync();
+            var status = await _nexus.TestAccountAsync(NexusApiKey.Trim());
             AccountStatus = $"{status.TierLabel} · {status.QuotaLabel}";
             _shell.SetStatus($"Nexus 账号：{status.TierLabel}", StatusKind.Success);
         }

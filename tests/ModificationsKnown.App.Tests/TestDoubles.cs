@@ -35,7 +35,13 @@ internal sealed class FakeAppShell : IAppShell
         LastStatusKind = StatusKind.Info;
     }
 
-    public Task RefreshGameAsync() => Task.CompletedTask;
+    public int GameRefreshCount { get; private set; }
+
+    public Task RefreshGameAsync()
+    {
+        GameRefreshCount++;
+        return Task.CompletedTask;
+    }
 
     public bool CanLaunch => false;
 
@@ -45,15 +51,9 @@ internal sealed class FakeAppShell : IAppShell
 
     public Task LaunchGameAsync() => Task.CompletedTask;
 
-    public event Action<IReadOnlyCollection<string>>? ModsChanged
-    {
-        add { }
-        remove { }
-    }
+    public event Action<IReadOnlyCollection<string>>? ModsChanged;
 
-    public void NotifyModsChanged(IReadOnlyCollection<string> packageNames)
-    {
-    }
+    public void NotifyModsChanged(IReadOnlyCollection<string> packageNames) => ModsChanged?.Invoke(packageNames);
 
     public void NavigateTo(string key)
     {
