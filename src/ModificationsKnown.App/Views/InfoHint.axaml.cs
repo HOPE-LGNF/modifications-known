@@ -1,16 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Media;
-using Avalonia.Threading;
 
 namespace ModificationsKnown.App.Views;
 
-/// <summary>
-/// Small “?” badge with a styled hover card instead of the platform tooltip.
-/// The card stays open for a short grace period after the pointer leaves, and a
-/// move onto the card itself keeps it open.
-/// </summary>
+/// <summary>Focusable badge or link with a native tooltip.</summary>
 public partial class InfoHint : UserControl
 {
     public static readonly StyledProperty<string> TextProperty =
@@ -19,19 +13,9 @@ public partial class InfoHint : UserControl
     public static readonly StyledProperty<string?> LabelProperty =
         AvaloniaProperty.Register<InfoHint, string?>(nameof(Label));
 
-    private readonly DispatcherTimer _closeTimer;
-    private bool _pointerOnPopup;
-
     public InfoHint()
     {
         InitializeComponent();
-        _closeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
-        _closeTimer.Tick += (_, _) =>
-        {
-            _closeTimer.Stop();
-            if (!_pointerOnPopup) HintPopup.IsOpen = false;
-        };
-        HintText.Text = Text;
         ApplyLabel();
     }
 
@@ -52,9 +36,7 @@ public partial class InfoHint : UserControl
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == TextProperty && HintText is not null)
-            HintText.Text = change.GetNewValue<string>();
-        else if (change.Property == LabelProperty)
+        if (change.Property == LabelProperty)
             ApplyLabel();
     }
 
@@ -82,38 +64,5 @@ public partial class InfoHint : UserControl
         Badge.Height = 18;
         Badge.Padding = new Avalonia.Thickness(2, 0);
         Badge.CornerRadius = new Avalonia.CornerRadius(4);
-    }
-
-    private void OnBadgeEnter(object? sender, PointerEventArgs e)
-    {
-        _closeTimer.Stop();
-        HintPopup.IsOpen = true;
-    }
-
-    private void OnBadgePressed(object? sender, PointerPressedEventArgs e)
-    {
-        _closeTimer.Stop();
-        HintPopup.IsOpen = true;
-        e.Handled = true;
-    }
-
-    private void OnBadgeLeave(object? sender, PointerEventArgs e) => ScheduleClose();
-
-    private void OnPopupEnter(object? sender, PointerEventArgs e)
-    {
-        _pointerOnPopup = true;
-        _closeTimer.Stop();
-    }
-
-    private void OnPopupLeave(object? sender, PointerEventArgs e)
-    {
-        _pointerOnPopup = false;
-        ScheduleClose();
-    }
-
-    private void ScheduleClose()
-    {
-        _closeTimer.Stop();
-        _closeTimer.Start();
     }
 }

@@ -42,6 +42,21 @@
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI, Noto Sans CJK SC, sans-serif" />
         </Style>
 
+        <!-- Use the same readable bubble for ordinary controls and the inline help badges. -->
+        <Style Selector="ToolTip">
+            <Setter Property="MaxWidth" Value="360" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="ToolTip /template/ ContentPresenter">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
         <Style Selector="TextBlock.h1">
             <Setter Property="FontSize" Value="26" />
             <Setter Property="FontWeight" Value="SemiBold" />

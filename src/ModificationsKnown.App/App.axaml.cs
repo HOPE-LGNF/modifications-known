@@ -20,6 +20,8 @@ namespace ModificationsKnown.App;
 
 public class App : Application
 {
+    static App() => WindowToolTips.Install();
+
     public static string? StartupNxmLink { get; set; }
 
     public static SingleInstanceService? SingleInstance { get; set; }

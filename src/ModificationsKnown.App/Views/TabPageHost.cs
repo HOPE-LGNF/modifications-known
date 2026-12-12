@@ -94,7 +94,7 @@ public sealed class TabPageHost : Panel
     }
 
     // SPI_GETCLIENTAREAANIMATION reflects the Windows accessibility animation preference.
-    private static bool SystemAllowsAnimations() => !OperatingSystem.IsWindows()
+    internal static bool SystemAllowsAnimations() => !OperatingSystem.IsWindows()
         || (SystemParametersInfo(0x1042, 0, out var enabled, 0) && enabled != 0);
 
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
