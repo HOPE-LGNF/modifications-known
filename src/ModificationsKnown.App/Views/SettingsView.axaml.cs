@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -10,11 +11,57 @@ namespace ModificationsKnown.App.Views;
 
 public partial class SettingsView : UserControl
 {
+    // PageHost has 24 DIPs of margin on each side of the window.
+    private const double NavigationBreakpoint = 1020 - 2 * 24;
+    private readonly (Button Link, Border Section)[] _sections;
+    private (Border Section, double Offset)? _navigationTarget;
     private SettingsViewModel? _viewModel;
 
     public SettingsView()
     {
         InitializeComponent();
+        _sections =
+        [
+            (NavVersions, VersionsSection), (NavNexus, NexusSection), (NavNxm, NxmSection),
+            (NavSaveCards, SaveCardsSection), (NavBehavior, BehaviorSection), (NavUpdates, UpdatesSection)
+        ];
+        foreach (var (link, section) in _sections)
+        {
+            section.Focusable = true;
+            section.IsTabStop = false;
+            link.Click += (_, _) =>
+            {
+                section.Focus();
+                ScrollToSection(section);
+            };
+        }
+
+        SizeChanged += (_, e) => SectionNav.IsVisible = e.NewSize.Width > NavigationBreakpoint;
+        SettingsScroll.ScrollChanged += (_, _) => UpdateActiveSection();
+        ResetDomainButton.Click += (_, _) => NexusDomainInput.Focus();
+    }
+
+    private void ScrollToSection(Border section)
+    {
+        var offset = Math.Min(section.Bounds.Y, SettingsScroll.ScrollBarMaximum.Y);
+        _navigationTarget = (section, offset);
+        SettingsScroll.Offset = new Vector(0, offset);
+        UpdateActiveSection();
+    }
+
+    private void UpdateActiveSection()
+    {
+        var offset = SettingsScroll.Offset.Y;
+        var maximum = SettingsScroll.ScrollBarMaximum.Y;
+        // Several links can land at the same bottom offset. Keep the clicked one until the reader scrolls.
+        if (_navigationTarget is { } target && Math.Abs(offset - target.Offset) > 1)
+            _navigationTarget = null;
+
+        var current = _navigationTarget?.Section ?? (maximum > 0 && offset >= maximum - 2
+            ? UpdatesSection
+            : _sections.LastOrDefault(item => item.Section.Bounds.Y <= offset + 32).Section ?? VersionsSection);
+        foreach (var (link, section) in _sections)
+            link.Classes.Set("active", section == current);
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -48,18 +95,22 @@ public partial class SettingsView : UserControl
         switch (_viewModel.RequestedFocus)
         {
             case "save-cards":
-                SaveCardsSection.BringIntoView();
+                ScrollToSection(SaveCardsSection);
                 break;
             case "nxm":
-                NxmSection.BringIntoView();
+                ScrollToSection(NxmSection);
                 break;
             case "bepinex":
                 var button = VersionsList
                     .GetVisualDescendants()
                     .OfType<Button>()
-                    .FirstOrDefault(candidate =>
-                        candidate.DataContext is GameVersionRow { IsHighlighted: true });
-                button?.BringIntoView();
+                    .FirstOrDefault(candidate => candidate.IsEffectivelyVisible &&
+                        candidate.DataContext is GameVersionRow { IsHighlighted: true } && candidate.Flyout is not null);
+                if (button is not null)
+                {
+                    _navigationTarget = null;
+                    button.BringIntoView();
+                }
                 break;
         }
     }

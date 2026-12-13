@@ -40,7 +40,14 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private string _nexusApiKey = string.Empty;
 
     [ObservableProperty]
-    private string _nexusDomain = "scavprototype";
+    [NotifyPropertyChangedFor(nameof(CanResetDomain))]
+    [NotifyCanExecuteChangedFor(nameof(ResetDomainCommand))]
+    private string _nexusDomain = AppSettings.DefaultNexusGameDomain;
+
+    public bool CanResetDomain => NexusDomain != AppSettings.DefaultNexusGameDomain;
+
+    [RelayCommand(CanExecute = nameof(CanResetDomain))]
+    private void ResetDomain() => NexusDomain = AppSettings.DefaultNexusGameDomain;
 
     [ObservableProperty]
     private int _pageSize = 24;
@@ -90,7 +97,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private bool _appUpdateAvailable;
 
     [ObservableProperty]
-    private string _appUpdateStatus = "检查 GitHub Release 是否有新版本。";
+    private string _appUpdateStatus = "尚未检查更新。";
 
     private string _pendingReleaseUrl = AppUpdateService.OfficialReleasePage;
 
@@ -108,7 +115,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     }
 
     [ObservableProperty]
-    private string _connectionStatus = "尚未测试。";
+    private string _connectionStatus = "测试连接会使用当前填写的游戏域和凭据。";
 
     [ObservableProperty]
     private bool _nxmProtocolSupported;
@@ -120,7 +127,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private string _nxmProtocolStatus = "正在读取…";
 
     [ObservableProperty]
-    private string _accountStatus = "尚未检查账号类型。";
+    private string _accountStatus = "尚未检查";
 
     [ObservableProperty]
     private string _dataRoot = string.Empty;
@@ -178,7 +185,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         string.IsNullOrWhiteSpace(path) ? null : path.Trim();
 
     private static string NormalizeDomain(string domain) =>
-        string.IsNullOrWhiteSpace(domain) ? "scavprototype" : domain.Trim();
+        string.IsNullOrWhiteSpace(domain) ? AppSettings.DefaultNexusGameDomain : domain.Trim();
 
     partial void OnConfirmBeforeDeleteChanged(bool value)
     {
@@ -219,8 +226,6 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         RefreshNxmStatus();
         RefreshGameVersions();
     }
-
-    public string SettingsPath => "设置保存在当前用户的 AppData 目录；API Key 不会写入日志。";
 
     public string LogDirectory => _logger.LogDirectory;
 
@@ -593,12 +598,15 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         try
         {
             var previousPath = _settings.Current.GamePath;
+            var previousDomain = _settings.Current.NexusGameDomain;
+            var previousApiKey = _settings.Current.NexusApiKey;
+            var draftDomain = NexusDomain;
             var nextPath = NormalizeGamePath(GamePath);
             var pathChanged = !string.Equals(previousPath, nextPath,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             _settings.Current.GamePath = nextPath;
             _settings.Current.NexusApiKey = NexusApiKey.Trim();
-            _settings.Current.NexusGameDomain = NormalizeDomain(NexusDomain);
+            _settings.Current.NexusGameDomain = NormalizeDomain(draftDomain);
             _settings.Current.PageSize = Math.Clamp(PageSize, 1, 100);
             _settings.Current.IncludeAdultMods = IncludeAdultMods;
             _settings.Current.ConfirmBeforeDelete = ConfirmBeforeDelete;
@@ -614,9 +622,12 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             catch
             {
                 _settings.Current.GamePath = previousPath;
+                _settings.Current.NexusGameDomain = previousDomain;
+                _settings.Current.NexusApiKey = previousApiKey;
                 _settings.Current.SaveCardPreferences = previousPreferences;
                 throw;
             }
+            if (NexusDomain == draftDomain) NexusDomain = _settings.Current.NexusGameDomain;
             OnPropertyChanged(nameof(HasUnsavedChanges));
             _shell.SetStatus("设置已保存。", StatusKind.Success);
             if (pathChanged) await _shell.RefreshGameAsync();
@@ -711,16 +722,14 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
 
     private async Task WarnAboutDisablingDeleteConfirmationAsync()
     {
-        var proceed = await _dialogs.ConfirmAsync(
+        var confirmation = _dialogs.ConfirmAsync(
             "关闭删除确认",
             "关闭后，删除模组将不再弹出二次确认，误删无法从 MK 内恢复。\n\n建议保持开启。",
             "仍然关闭",
             "保持开启");
-        if (proceed) return;
-
-        _loadingSettings = true;
-        ConfirmBeforeDelete = true;
-        _loadingSettings = false;
+        // A synchronous dismissal can arrive while the switch is still writing its two-way binding.
+        if (confirmation.IsCompleted) await Task.Yield();
+        if (!await confirmation) ConfirmBeforeDelete = true;
     }
 
     [RelayCommand]

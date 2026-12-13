@@ -11,7 +11,9 @@ public sealed class AppSettings
 
     public string NexusApiKey { get; set; } = string.Empty;
 
-    public string NexusGameDomain { get; set; } = "scavprototype";
+    public const string DefaultNexusGameDomain = "scavprototype";
+
+    public string NexusGameDomain { get; set; } = DefaultNexusGameDomain;
 
     public string ThemePreset { get; set; } = "moss";
 

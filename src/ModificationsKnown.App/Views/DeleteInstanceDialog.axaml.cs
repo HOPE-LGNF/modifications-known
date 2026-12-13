@@ -145,7 +145,7 @@ public partial class DeleteInstanceDialog : DialogWindow
             $"目录：{_installation.GameDirectory}",
             string.Empty,
             "将删除的 MK 记录：",
-            "  · 版本别名与实例记录（并标记为隐藏，刷新后不再出现）",
+            "  · 版本别名与实例记录（若保留 Steam 安装目录，重新探测 Steam 库可再次添加）",
             "  · 该实例的 Mod 组快照",
             "  · 该实例的 Nexus 手动关联与安装来源记录",
             string.Empty,

@@ -117,7 +117,7 @@ public sealed class TabPresentationTests(ITestOutputHelper output)
             var settings = host.GetVisualDescendants().OfType<SettingsView>().Single();
             var scroll = settings.GetVisualDescendants().OfType<ScrollViewer>().First();
             var toggle = settings.GetVisualDescendants().OfType<ToggleSwitch>()
-                .Single(s => Equals(s.Content, "界面隐藏本机用户名"));
+                .Single(s => s.Name == "HideUserNameSwitch");
             var home = host.GetVisualDescendants().OfType<HomeView>().Single();
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "test-game");
             var homeModel = (HomeViewModel)home.DataContext!;

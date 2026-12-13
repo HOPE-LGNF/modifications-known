@@ -67,7 +67,7 @@ public sealed class BepInExInstaller
 
             CopyDirectory(sourceRoot, gameDirectory);
             _logger?.Info($"BepInEx installed into {gameDirectory}");
-            return OperationResult.Ok("BepInEx 已安装；重新检测后即可安装模组。");
+            return OperationResult.Ok("BepInEx 已安装，可以安装模组了。");
         }
         catch (Exception exception)
         {
