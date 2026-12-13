@@ -3,12 +3,15 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Security.Cryptography;
+using ModificationsKnown.Core.Updates;
 using ModificationsKnown.Core.Common;
 
 namespace ModificationsKnown.App.Services;
 
 /// <summary>One source owns its ETag, successful release and retry deadline, including across restarts.</summary>
-internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? cachePath, string feed, string currentVersion)
+internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? cachePath, string feed, string currentVersion,
+    IReadOnlyList<string> trustedPublicPems)
 {
     private const string OfficialReleasePage = GitHubRelease.LatestPage;
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
@@ -20,7 +23,8 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
     internal bool AllowFallback { get; private set; }
     // Only the single in-flight check reads or writes the cached state.
     private GitHubRelease? _release;
-    private bool _receivedReleaseThisSession;
+    // Only assigned after verifying both attachments in this process. Never load this from the disk cache.
+    private string? _verifiedKeyId;
     private readonly string? _cachePath = cachePath;
     private bool _loaded;
     private string? _failureReason;
@@ -28,9 +32,6 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
     private DateTimeOffset _verifiedAt;
     private DateTimeOffset? _retryAt;
     private int _backoffStep;
-
-    // A failed manifest validation revokes prior installation details, but keeps retry deadlines.
-    internal void RequireInstallVerification() => _receivedReleaseThisSession = false;
 
     internal async Task<AppUpdateCheck> CheckAsync(bool forInstallation)
     {
@@ -44,11 +45,11 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
         {
             _release = null;
             _etag = null;
-            _receivedReleaseThisSession = false;
+            _verifiedKeyId = null;
         }
         if (_retryAt is { } retryAt && retryAt > now)
             return DescribeFailure($"冷却中，沿用上次检查结果，未重新请求{(_manifest ? "更新清单" : "GitHub API")}。{_failureReason}", retryAt);
-        var requireBody = forInstallation && !_receivedReleaseThisSession;
+        var requireBody = _manifest && forInstallation && _verifiedKeyId is null;
         if (!requireBody && _failureReason is null && _release is not null && now - _verifiedAt < CacheLifetime)
         {
             var cached = Describe(_release);
@@ -67,7 +68,7 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_manifest ? 10 : 20));
             var condition = requireBody ? null : _etag;
-            var (reply, redirectedTag) = await SendAsync(condition, timeout.Token).ConfigureAwait(false);
+            var (reply, redirectedTag) = await SendAsync(condition, timeout.Token, signatureTag: null).ConfigureAwait(false);
             using var response = reply;
             if (_manifest && response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.NotModified))
             {
@@ -93,8 +94,23 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
             {
                 if (_manifest)
                 {
-                    var bytes = await ReadManifestAsync(response.Content, timeout.Token).ConfigureAwait(false);
-                    _release = ReleaseManifest.Parse(bytes, redirectedTag);
+                    var bytes = await ReadBoundedAsync(response.Content, ReleaseManifest.MaxBytes, timeout.Token).ConfigureAwait(false);
+                    var release = ReleaseManifest.Parse(bytes, redirectedTag);
+                    try
+                    {
+                        _verifiedKeyId = await VerifySignatureAsync(bytes, release.Tag, timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is CryptographicException or HttpRequestException or IOException
+                        or OperationCanceledException or JsonException or InvalidOperationException)
+                    {
+                        // A missing signature, even during a network outage, must never enable unsigned installation.
+                        _etag = null;
+                        _verifiedKeyId = null;
+                        return Failure(trustedPublicPems.Count == 0
+                            ? "当前构建未内置更新公钥，无法验证签名，已停止自动安装。"
+                            : "更新清单签名缺失、无效或暂时无法验证，已停止自动安装。");
+                    }
+                    _release = release;
                 }
                 else
                 {
@@ -102,7 +118,6 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
                     if (response.StatusCode != HttpStatusCode.OK) return HttpFailure(response, body);
                     _release = ParseRelease(body);
                 }
-                _receivedReleaseThisSession = true;
                 _etag = response.Headers.ETag is { Tag: not "*" } newTag ? newTag : null;
             }
             _verifiedAt = _clock.GetUtcNow();
@@ -124,15 +139,26 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             _etag = null;
-            _receivedReleaseThisSession = false;
+            _verifiedKeyId = null;
             return Failure(_manifest ? "更新清单无效，已停止自动安装。" : "GitHub 返回的 Release 信息无效。");
         }
     }
 
-    private async Task<(HttpResponseMessage Reply, string? Tag)> SendAsync(EntityTagHeaderValue? condition, CancellationToken token)
+    private async Task<string> VerifySignatureAsync(ReadOnlyMemory<byte> bytes, string tag, CancellationToken token)
     {
-        var uri = new Uri(_feed);
-        string? tag = null;
+        // Pin the signature request to the manifest tag even if GitHub Latest changes mid-check.
+        var (reply, _) = await SendAsync(null, token, tag).ConfigureAwait(false);
+        using var response = reply;
+        if (response.StatusCode != HttpStatusCode.OK) throw new CryptographicException();
+        var envelope = await ReadBoundedAsync(response.Content, ManifestSignatures.MaxSignatureBytes, token).ConfigureAwait(false);
+        return ManifestSignatures.Verify(bytes, envelope, trustedPublicPems);
+    }
+
+    private async Task<(HttpResponseMessage Reply, string? Tag)> SendAsync(
+        EntityTagHeaderValue? condition, CancellationToken token, string? signatureTag)
+    {
+        var uri = new Uri(signatureTag is null ? _feed : GitHubRelease.Pages + "download/" + signatureTag + "/latest.json.sig");
+        var tag = signatureTag;
         for (var hop = 0; ; hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -153,20 +179,20 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
             {
                 if (hop >= 4 || response.Headers.Location is not { } location || !Uri.TryCreate(uri, location, out var next))
                     throw new JsonException("Invalid manifest redirect.");
-                tag = ReleaseManifest.CheckRedirect(next, tag);
+                tag = ReleaseManifest.CheckRedirect(next, tag, signatureTag is not null);
                 uri = next;
             }
         }
     }
 
-    private static async Task<ReadOnlyMemory<byte>> ReadManifestAsync(HttpContent content, CancellationToken token)
+    private static async Task<ReadOnlyMemory<byte>> ReadBoundedAsync(HttpContent content, int maxBytes, CancellationToken token)
     {
-        if (content.Headers.ContentLength > ReleaseManifest.MaxBytes) throw new JsonException();
+        if (content.Headers.ContentLength > maxBytes) throw new JsonException();
         await using var input = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        var buffer = new byte[ReleaseManifest.MaxBytes + 1];
+        var buffer = new byte[maxBytes + 1];
         var count = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken: token)
             .ConfigureAwait(false);
-        if (count > ReleaseManifest.MaxBytes) throw new JsonException();
+        if (count > maxBytes) throw new JsonException();
         return buffer.AsMemory(0, count);
     }
 
@@ -232,6 +258,7 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
             retryAt = now.AddSeconds(seconds);
             _backoffStep = Math.Min(_backoffStep + 1, 4);
         }
+        _verifiedKeyId = null;
         _failureReason = reason;
         _retryAt = retryAt;
         return DescribeFailure(reason, retryAt.Value);
@@ -272,30 +299,10 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
         var releaseTag = tag.GetString()!;
         var page = root.TryGetProperty("html_url", out var html) ? html.GetString() : null;
 
-        string? assetUrl = null;
-        string? assetSha256 = null;
-        if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
-        {
-            var selected = assets.EnumerateArray()
-                .Select(asset => new
-                {
-                    Url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null,
-                    Name = asset.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty,
-                    Digest = asset.TryGetProperty("digest", out var d) ? d.GetString() : null
-                })
-                .Where(asset => GitHubRelease.IsAssetForTag(asset.Url, releaseTag) && asset.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(asset => asset.Name.Contains("win-x64", StringComparison.OrdinalIgnoreCase))
-                .FirstOrDefault();
-            assetUrl = selected?.Url;
-            if (selected?.Digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                var hex = selected.Digest["sha256:".Length..];
-                if (GitHubRelease.IsSha256(hex)) assetSha256 = hex;
-            }
-        }
+        // The compatibility API may describe a release but cannot grant installation rights.
         var expectedPage = GitHubRelease.Pages + "tag/" + releaseTag;
         var releasePage = string.Equals(page, expectedPage, StringComparison.Ordinal) ? expectedPage : OfficialReleasePage;
-        return new GitHubRelease(releaseTag, releasePage, assetUrl, assetSha256);
+        return new GitHubRelease(releaseTag, releasePage, null, null);
     }
 
     private AppUpdateCheck Describe(GitHubRelease release)
@@ -304,13 +311,16 @@ internal sealed class ReleaseFeed(HttpClient http, TimeProvider clock, string? c
         if (!VersionText.IsNewer(latest, CurrentVersion))
             return new AppUpdateCheck(false, CurrentVersion, latest, release.Page, null, null,
                 $"没有更新的稳定版（当前 v{CurrentVersion}，最新 Release 为 v{latest}）。");
-        if (!_receivedReleaseThisSession)
+        if (!_manifest)
             return new AppUpdateCheck(true, CurrentVersion, latest, release.Page, null, null,
-                $"缓存中有新版本 v{latest}。安装前将向 GitHub 核对资产和 SHA-256。", RequiresInstallVerification: true);
+                $"发现 v{latest}，没有经过签名验证的清单。请打开官方发布页手动查看。");
+        if (_verifiedKeyId is null)
+            return new AppUpdateCheck(true, CurrentVersion, latest, release.Page, null, null,
+                trustedPublicPems.Count > 0 ? $"缓存中有新版本 v{latest}。安装前将重新验证清单签名。"
+                    : $"缓存中有新版本 v{latest}。当前构建未内置更新公钥，请打开官方发布页。",
+                RequiresInstallVerification: trustedPublicPems.Count > 0);
         return new AppUpdateCheck(true, CurrentVersion, latest, release.Page, release.AssetUrl, release.Sha256,
-            $"发现新版本 v{latest}（当前 v{CurrentVersion}）。" +
-            (release.AssetUrl is null ? " 这个 Release 没有可自动安装的 exe，请打开 Release 页。"
-                : release.Sha256 is null ? " Release 未提供有效的 SHA-256，请打开 Release 页手动下载。" : string.Empty), AssetSize: release.Size);
+            $"发现新版本 v{latest}（当前 v{CurrentVersion}）。更新清单签名已验证。",
+            AssetSize: release.Size, VerifiedKeyId: _verifiedKeyId);
     }
-
 }

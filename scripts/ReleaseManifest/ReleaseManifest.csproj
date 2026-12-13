@@ -3,4 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/ModificationsKnown.Core/Updates/ManifestSignatures.cs" Link="ManifestSignatures.cs" />
+  </ItemGroup>
 </Project>

@@ -771,7 +771,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private void DisplayAppUpdate(AppUpdateCheck check)
     {
         _pendingReleaseUrl = check.ReleaseUrl;
-        AppUpdateAvailable = check.HasUpdate;
+        AppUpdateAvailable = check.CanInstall;
         AppUpdateStatus = check.Message;
     }
 
@@ -780,31 +780,18 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     {
         if (!AppUpdateAvailable) return;
         var check = await RefreshAppUpdateAsync(forInstallation: true);
-        if (!check.HasUpdate) return;
-
-        if (string.IsNullOrWhiteSpace(check.AssetUrl))
-        {
-            OpenReleasePage();
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(check.AssetSha256))
-        {
-            AppUpdateStatus = "Release 未提供 SHA-256 校验值，已打开 Release 页，请手动下载并核对。";
-            OpenReleasePage();
-            return;
-        }
+        if (!check.HasVerifiedAsset) return;
 
         var confirmed = await _dialogs.ConfirmDangerAsync(
             "安装启动器更新",
-            $"将下载 v{check.LatestVersion} 并关闭当前启动器，替换完成后自动重新启动。\n\n请先保存正在进行的操作。继续吗？",
+            $"已验证更新清单签名。将下载 v{check.LatestVersion} 并关闭当前启动器，替换完成后自动重新启动。\n\n请先保存正在进行的操作。继续吗？",
             "下载并安装",
             "取消");
         if (!confirmed) return;
 
         check = await _appUpdates.RecheckConfirmedInstallAsync(check);
         DisplayAppUpdate(check);
-        if (!check.HasUpdate || check.AssetUrl is null || check.AssetSha256 is null) return;
+        if (!check.HasVerifiedAsset || check.AssetUrl is null || check.AssetSha256 is null) return;
 
         var target = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
@@ -843,16 +830,21 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
                 $source = '{{escapedSource}}'
                 $new = $target + '.new'
                 $backup = $target + '.bak'
+                $backedUp = $false
                 try {
                     Copy-Item -LiteralPath $source -Destination $new -Force
-                    if ((Get-Item -LiteralPath $new).Length -ne (Get-Item -LiteralPath $source).Length) { throw 'copy length mismatch' }
-                    if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $backup -Force }
+                    if ((Get-Item -LiteralPath $new).Length -ne {{check.AssetSize}}) { throw 'update size mismatch' }
+                    if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne '{{check.AssetSha256}}') { throw 'update digest mismatch' }
+                    if (Test-Path -LiteralPath $target) {
+                        Move-Item -LiteralPath $target -Destination $backup -Force
+                        $backedUp = $true
+                    }
                     Move-Item -LiteralPath $new -Destination $target -Force
                     Start-Process -FilePath $target
                     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
                 }
                 catch {
-                    if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $target -Force }
+                    if ($backedUp -and (Test-Path -LiteralPath $backup)) { Move-Item -LiteralPath $backup -Destination $target -Force }
                     Set-Content -LiteralPath (Join-Path (Split-Path $source) 'apply.log') -Value $_.Exception.Message
                     exit 1
                 }

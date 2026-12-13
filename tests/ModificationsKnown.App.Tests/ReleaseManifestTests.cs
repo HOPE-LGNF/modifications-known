@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using ModificationsKnown.App.Services;
+using ModificationsKnown.Core.Updates;
 
 namespace ModificationsKnown.App.Tests;
 
@@ -9,6 +13,7 @@ public sealed class ReleaseManifestTests : IDisposable
 {
     private const string Releases = "https://github.com/HOPE-LGNF/modifications-known/releases/";
     private const string Manifest = Releases + "latest/download/latest.json";
+    private const string Signature = Releases + "download/v900.0.0/latest.json.sig";
     private const string Api = "https://api.github.com/repos/HOPE-LGNF/modifications-known/releases/latest";
     private const string Page = Releases + "tag/v900.0.0";
     private const string Asset = Releases + "download/v900.0.0/MK-win-x64.exe";
@@ -28,10 +33,25 @@ public sealed class ReleaseManifestTests : IDisposable
 
     public ReleaseManifestTests() => _client = new HttpClient(_handler);
 
-    private AppUpdateService Restart() => new(_client, _clock, Path.Combine(_directory, "stable.json"));
+    private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+    private AppUpdateService Restart() => new(_client, _clock, Path.Combine(_directory, "stable.json"),
+        trustedPublicPems: [_key.ExportSubjectPublicKeyInfoPem()]);
+
+    private void ExpectSigned(string json = Json, string? etag = null, string signatureUrl = Signature)
+    {
+        _handler.Expect(Manifest, Ok(json, etag));
+        _handler.Expect(signatureUrl, Sign(json));
+    }
+
+    private HttpResponseMessage Sign(string json, ECDsa? signer = null) => new(HttpStatusCode.OK)
+    {
+        Content = new ByteArrayContent(ManifestSignatures.Sign(signer ?? _key, Encoding.UTF8.GetBytes(json)))
+    };
 
     public void Dispose()
     {
+        _key.Dispose();
         _client.Dispose();
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
@@ -46,6 +66,12 @@ public sealed class ReleaseManifestTests : IDisposable
         _handler.Expect(Manifest, Redirect(attachment));
         _handler.Expect(attachment, Redirect(cdn));
         _handler.Expect(cdn, Ok(Json));
+        if (accepted)
+        {
+            var signatureCdn = cdn.Replace("123", "456");
+            _handler.Expect(Signature, Redirect(signatureCdn));
+            _handler.Expect(signatureCdn, Sign(Json));
+        }
         var result = await Restart().CheckAsync();
         if (accepted) AssertInstall(result);
         else AssertUnavailable(result);
@@ -82,7 +108,7 @@ public sealed class ReleaseManifestTests : IDisposable
         _handler.Expect(Manifest, Redirect(old));
         _handler.Expect(old, new HttpResponseMessage(HttpStatusCode.NotFound));
         _handler.Expect(Api, Ok(ApiJson));
-        AssertInstall(await Restart().CheckAsync());
+        AssertManual(await Restart().CheckAsync());
         _handler.AssertComplete();
     }
 
@@ -99,10 +125,10 @@ public sealed class ReleaseManifestTests : IDisposable
     private static HttpResponseMessage Redirect(string url) => new(HttpStatusCode.Redirect) { Headers = { Location = new Uri(url) } };
 
     [Fact]
-    public async Task Manifest_alone_supplies_the_install_and_revalidates_at_exactly_five_minutes()
+    public async Task Signed_manifest_supplies_the_install_and_revalidates_at_exactly_five_minutes()
     {
-        var service = new AppUpdateService(_client, _clock);
-        _handler.Expect(Manifest, Ok(Json, "W/\"manifest\""));
+        var service = Restart();
+        ExpectSigned(etag: "W/\"manifest\"");
         AssertInstall(await service.CheckAsync());
         _clock.Advance(299);
         AssertInstall(await service.CheckAsync(forInstallation: true));
@@ -115,7 +141,7 @@ public sealed class ReleaseManifestTests : IDisposable
     [Fact]
     public async Task Older_stable_manifest_neither_offers_an_install_nor_falls_back()
     {
-        _handler.Expect(Manifest, Ok(Json.Replace("900.0.0", "0.0.0")));
+        ExpectSigned(Json.Replace("900.0.0", "0.0.0"), signatureUrl: Signature.Replace("900.0.0", "0.0.0"));
         var check = await Restart().CheckAsync(forInstallation: true);
         Assert.Equal("0.0.0", check.LatestVersion);
         Assert.False(check.HasUpdate);
@@ -140,7 +166,7 @@ public sealed class ReleaseManifestTests : IDisposable
             _ => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status))
         });
         _handler.Expect(Api, Ok(ApiJson));
-        AssertInstall(await Restart().CheckAsync(forInstallation: true));
+        AssertManual(await Restart().CheckAsync(forInstallation: true));
         _handler.AssertComplete();
     }
 
@@ -176,21 +202,116 @@ public sealed class ReleaseManifestTests : IDisposable
         _handler.AssertComplete();
     }
 
+    [Theory]
+    [InlineData(404)]
+    [InlineData(410)]
+    [InlineData(503)]
+    [InlineData(304)]
+    [InlineData(206)]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Missing_or_unavailable_signature_never_downgrades_to_api(int status)
+    {
+        _handler.Expect(Manifest, Ok(Json));
+        _handler.Expect(Signature, () => status switch
+        {
+            0 => throw new HttpRequestException("offline"),
+            -1 => throw new TaskCanceledException("timeout"),
+            _ => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status))
+        });
+        AssertUnavailable(await Restart().CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
+    [Theory]
+    [InlineData("changed-size")]
+    [InlineData("whitespace")]
+    [InlineData("unknown-key")]
+    [InlineData("invalid-envelope")]
+    [InlineData("no-roots")]
+    [InlineData("oversize")]
+    [InlineData("unsafe-redirect")]
+    [InlineData("other-tag")]
+    public async Task Unverified_manifest_never_offers_install_or_falls_back(string failure)
+    {
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var service = failure == "no-roots" ? new AppUpdateService(_client, _clock, trustedPublicPems: []) : Restart();
+        _handler.Expect(Manifest, Ok(Json));
+        var signature = failure switch
+        {
+            "changed-size" => Sign(Json.Replace("1234", "1235")),
+            "whitespace" => Sign(Json + "\n"),
+            "unknown-key" => Sign(Json, other),
+            "invalid-envelope" => Ok("{}"),
+            "oversize" => Ok(Encoding.UTF8.GetString(ManifestSignatures.Sign(_key, Encoding.UTF8.GetBytes(Json))).PadRight(2049)),
+            "unsafe-redirect" => Redirect("https://github.com.invalid/latest.json.sig"),
+            "other-tag" => Redirect(Signature.Replace("900.0.0", "901.0.0")),
+            _ => Sign(Json)
+        };
+        if (failure == "oversize") signature.Content.Headers.ContentLength = null;
+        _handler.Expect(Signature, signature);
+        AssertUnavailable(await service.CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
     [Fact]
-    public async Task Invalid_manifest_cannot_resurrect_a_still_fresh_api_install()
+    public async Task Failed_signature_revokes_a_previously_verified_install_and_its_etag()
+    {
+        var service = Restart();
+        ExpectSigned(etag: "\"original\"");
+        var confirmed = await service.CheckAsync(forInstallation: true);
+        AssertInstall(confirmed);
+        _clock.Advance(300);
+        _handler.Expect(Manifest, Ok(Json, "\"new\""), "\"original\"");
+        _handler.Expect(Signature, Sign(Json.Replace("1234", "1235")));
+        AssertUnavailable(await service.RecheckConfirmedInstallAsync(confirmed));
+        _clock.Advance(300);
+        _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotModified));
+        AssertUnavailable(await service.CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
+    [Fact]
+    public async Task Invalid_manifest_cannot_fall_back_to_a_still_fresh_api_release()
     {
         var service = Restart();
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         _handler.Expect(Api, Ok(ApiJson));
-        var confirmed = await service.CheckAsync(forInstallation: true);
-        AssertInstall(confirmed);
+        AssertManual(await service.CheckAsync(forInstallation: true));
         _clock.Advance(60);
         _handler.Expect(Manifest, Ok(Json.Replace(Hash, "bad")));
-        AssertUnavailable(await service.RecheckConfirmedInstallAsync(confirmed));
-        _clock.Advance(60);
+        AssertUnavailable(await service.CheckAsync(forInstallation: true));
+        _clock.Advance(300);
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         _handler.Expect(Api, new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
-        AssertUnavailable(await service.RecheckConfirmedInstallAsync(confirmed));
+        AssertUnavailable(await service.CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Legacy_api_cache_cannot_authorize_install_even_when_304_revalidates_the_same_asset(bool hasKeys)
+    {
+        var path = Path.Combine(_directory, "stable.json");
+        _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotFound));
+        _handler.Expect(Api, Ok(ApiJson, "\"legacy\""));
+        AssertManual(await Restart().CheckAsync());
+
+        // Earlier builds stored the API's asset and digest together with the display metadata.
+        var cache = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+        var release = cache["Release"]!;
+        release["AssetUrl"] = Asset;
+        release["Sha256"] = Hash;
+        release["Size"] = 1234;
+        await File.WriteAllTextAsync(path, cache.ToJsonString());
+
+        var restarted = hasKeys ? Restart() : new AppUpdateService(_client, _clock, path, trustedPublicPems: []);
+        AssertManual(await restarted.CheckAsync());
+        _clock.Advance(300);
+        _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotFound));
+        _handler.Expect(Api, new HttpResponseMessage(HttpStatusCode.NotModified), "\"legacy\"");
+        AssertManual(await restarted.CheckAsync(forInstallation: true));
         _handler.AssertComplete();
     }
 
@@ -200,17 +321,70 @@ public sealed class ReleaseManifestTests : IDisposable
         var service = Restart();
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotFound));
         _handler.Expect(Api, Ok(ApiJson.Replace("900.0.0", "899.0.0"), "\"api\""));
-        Assert.Equal("899.0.0", (await service.CheckAsync()).LatestVersion);
+        AssertManual(await service.CheckAsync(), "899.0.0");
         _clock.Advance(300);
-        _handler.Expect(Manifest, Ok(Json, "\"manifest\""));
+        ExpectSigned(etag: "\"manifest\"");
         AssertInstall(await service.CheckAsync());
         _clock.Advance(300);
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.ServiceUnavailable), "\"manifest\"");
         _handler.Expect(Api, new HttpResponseMessage(HttpStatusCode.NotModified), "\"api\"");
-        Assert.Equal("899.0.0", (await service.CheckAsync()).LatestVersion);
+        AssertManual(await service.CheckAsync(), "899.0.0");
         _clock.Advance(300);
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotModified), "\"manifest\"");
-        AssertInstall(await service.CheckAsync());
+        AssertDisplayOnly(await service.CheckAsync());
+        ExpectSigned();
+        AssertInstall(await service.CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
+    [Fact]
+    public async Task Restart_without_trust_roots_cannot_offer_a_cached_install()
+    {
+        ExpectSigned();
+        AssertInstall(await Restart().CheckAsync());
+        var restarted = new AppUpdateService(_client, _clock, Path.Combine(_directory, "stable.json"), trustedPublicPems: []);
+        AssertManual(await restarted.CheckAsync());
+        ExpectSigned();
+        AssertUnavailable(await restarted.CheckAsync(forInstallation: true));
+        _handler.AssertComplete();
+    }
+
+    [Fact]
+    public async Task Matching_unverified_asset_fields_cannot_substitute_for_a_signed_confirmation()
+    {
+        var service = Restart();
+        ExpectSigned();
+        var verified = await service.CheckAsync(forInstallation: true);
+        AssertInstall(verified);
+        var unsigned = verified with { VerifiedKeyId = null };
+        Assert.False(unsigned.CanInstall);
+        var rejected = await service.RecheckConfirmedInstallAsync(unsigned);
+        AssertNoInstall(rejected);
+        Assert.Contains("重新确认", rejected.Message);
+        _handler.AssertComplete();
+    }
+
+    [Fact]
+    public async Task A_new_trusted_signer_requires_confirmation_even_when_the_asset_is_unchanged()
+    {
+        using var next = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var service = new AppUpdateService(_client, _clock,
+            trustedPublicPems: [_key.ExportSubjectPublicKeyInfoPem(), next.ExportSubjectPublicKeyInfoPem()]);
+        ExpectSigned();
+        var confirmed = await service.CheckAsync(forInstallation: true);
+        AssertInstall(confirmed);
+        _clock.Advance(300);
+        _handler.Expect(Manifest, Ok(Json));
+        _handler.Expect(Signature, Sign(Json, next));
+        var changed = await service.RecheckConfirmedInstallAsync(confirmed);
+        Assert.False(changed.CanInstall);
+        Assert.Null(changed.AssetUrl);
+        Assert.Null(changed.AssetSha256);
+        Assert.Null(changed.AssetSize);
+        Assert.Contains("重新确认", changed.Message);
+        var fresh = await service.CheckAsync(forInstallation: true);
+        Assert.True(fresh.CanInstall);
+        Assert.Equal(ManifestSignatures.KeyId(next), fresh.VerifiedKeyId);
         _handler.AssertComplete();
     }
 
@@ -219,14 +393,15 @@ public sealed class ReleaseManifestTests : IDisposable
     [InlineData(false)]
     public async Task Restarted_cache_and_304_are_display_only_until_an_unconditional_200(bool fullBody)
     {
-        _handler.Expect(Manifest, Ok(Json, "\"saved\""));
+        ExpectSigned(etag: "\"saved\"");
         AssertInstall(await Restart().CheckAsync());
         var restarted = Restart();
         AssertDisplayOnly(await restarted.CheckAsync());
         _clock.Advance(300);
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotModified), "\"saved\"");
         AssertDisplayOnly(await restarted.CheckAsync());
-        _handler.Expect(Manifest, fullBody ? Ok(Json) : new HttpResponseMessage(HttpStatusCode.NotModified));
+        if (fullBody) ExpectSigned();
+        else _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotModified));
         var install = await restarted.CheckAsync(forInstallation: true);
         if (fullBody) AssertInstall(install);
         else AssertUnavailable(install);
@@ -249,7 +424,7 @@ public sealed class ReleaseManifestTests : IDisposable
         _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.NotFound));
         AssertUnavailable(await restarted.CheckAsync());
         _clock.Advance(300);
-        _handler.Expect(Manifest, Ok(Json));
+        ExpectSigned();
         AssertInstall(await restarted.CheckAsync());
         _handler.AssertComplete();
     }
@@ -259,31 +434,40 @@ public sealed class ReleaseManifestTests : IDisposable
     [InlineData("size")]
     [InlineData("url")]
     [InlineData("api")]
+    [InlineData("same-api-asset")]
     [InlineData("invalid")]
     [InlineData("offline")]
     public async Task Confirmation_cannot_authorize_a_changed_or_unavailable_asset(string change)
     {
         var service = Restart();
-        _handler.Expect(Manifest, Ok(Json));
+        ExpectSigned();
         var confirmed = await service.CheckAsync(forInstallation: true);
         AssertInstall(confirmed);
         _clock.Advance(300);
         var newHash = new string('a', 64);
-        if (change is "api" or "offline")
+        if (change is "api" or "same-api-asset" or "offline")
         {
             _handler.Expect(Manifest, new HttpResponseMessage(HttpStatusCode.BadGateway));
-            _handler.Expect(Api, change == "api" ? Ok(ApiJson.Replace(Hash, newHash))
-                : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            _handler.Expect(Api, change switch
+            {
+                "api" => Ok(ApiJson.Replace(Hash, newHash)),
+                "same-api-asset" => Ok(ApiJson),
+                _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            });
         }
-        else _handler.Expect(Manifest, Ok(change switch
+        else if (change == "invalid") _handler.Expect(Manifest, Ok(Json.Replace(Hash, "invalid")));
+        else ExpectSigned(change switch
         {
             "digest" => Json.Replace(Hash, newHash),
             "size" => Json.Replace("\"size\":1234", "\"size\":1235"),
             "url" => Json.Replace("MK-win-x64.exe", "Other-win-x64.exe"),
-            _ => Json.Replace(Hash, "invalid")
-        }));
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        });
         var result = await service.RecheckConfirmedInstallAsync(confirmed);
+        Assert.False(result.CanInstall);
+        Assert.Null(result.AssetSize);
         if (change is "invalid" or "offline") AssertUnavailable(result);
+        else if (change is "api" or "same-api-asset") AssertManual(result);
         else
         {
             Assert.Null(result.AssetUrl);
@@ -301,7 +485,7 @@ public sealed class ReleaseManifestTests : IDisposable
     {
         const string abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         var service = Restart();
-        _handler.Expect(Manifest, Ok(Json.Replace("\"size\":1234", $"\"size\":{size}").Replace(Hash, abcHash)));
+        ExpectSigned(Json.Replace("\"size\":1234", $"\"size\":{size}").Replace(Hash, abcHash));
         var check = await service.CheckAsync(forInstallation: true);
         Assert.Equal(size, check.AssetSize);
         Assert.Equal(abcHash, check.AssetSha256);
@@ -334,18 +518,41 @@ public sealed class ReleaseManifestTests : IDisposable
         var install = service.CheckAsync(forInstallation: true);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manual.WaitAsync(TimeSpan.FromSeconds(5)));
+        _handler.Expect(Signature, Sign(Json));
         reply.SetResult(Ok(Json));
         AssertInstall(await install);
         _handler.AssertComplete();
     }
 
-    private static void AssertInstall(AppUpdateCheck check)
+    private static void AssertManual(AppUpdateCheck check, string version = "900.0.0")
+    {
+        Assert.True(check.HasUpdate);
+        Assert.Equal(version, check.LatestVersion);
+        Assert.Equal(Releases + "tag/v" + version, check.ReleaseUrl);
+        Assert.Null(check.RetryAt);
+        AssertNoInstall(check);
+    }
+
+    private static void AssertNoInstall(AppUpdateCheck check)
+    {
+        Assert.False(check.CanInstall);
+        Assert.False(check.RequiresInstallVerification);
+        Assert.Null(check.VerifiedKeyId);
+        Assert.Null(check.AssetUrl);
+        Assert.Null(check.AssetSha256);
+        Assert.Null(check.AssetSize);
+    }
+
+    private void AssertInstall(AppUpdateCheck check)
     {
         Assert.True(check.HasUpdate);
         Assert.Equal("900.0.0", check.LatestVersion);
         Assert.Equal(Page, check.ReleaseUrl);
+        Assert.True(check.CanInstall);
+        Assert.Equal(ManifestSignatures.KeyId(_key), check.VerifiedKeyId);
         Assert.Equal(Asset, check.AssetUrl);
         Assert.Equal(Hash, check.AssetSha256);
+        Assert.Equal(1234, check.AssetSize);
         Assert.False(check.RequiresInstallVerification);
         Assert.Null(check.RetryAt);
     }
@@ -354,6 +561,9 @@ public sealed class ReleaseManifestTests : IDisposable
     {
         Assert.True(check.HasUpdate);
         Assert.True(check.RequiresInstallVerification);
+        Assert.True(check.CanInstall);
+        Assert.Null(check.VerifiedKeyId);
+        Assert.Null(check.AssetSize);
         Assert.Equal("900.0.0", check.LatestVersion);
         Assert.Null(check.AssetUrl);
         Assert.Null(check.AssetSha256);
@@ -362,8 +572,7 @@ public sealed class ReleaseManifestTests : IDisposable
     private static void AssertUnavailable(AppUpdateCheck check)
     {
         Assert.False(check.HasUpdate);
-        Assert.Null(check.AssetUrl);
-        Assert.Null(check.AssetSha256);
+        AssertNoInstall(check);
         Assert.Equal(Releases + "latest", check.ReleaseUrl);
     }
 

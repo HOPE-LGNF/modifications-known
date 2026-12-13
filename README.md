@@ -252,9 +252,9 @@ API 文档：<https://api-docs.nexusmods.com/>
 
 在「设置 → 启动器更新」中点击「检查更新」。MK 优先读取官方最新稳定版附带的 `latest.json`，成功时无需 GitHub REST API 配额。旧版缺少清单或网络暂时不可用时，MK 尝试 GitHub Releases API。两种来源的缓存和重试时间相互独立。
 
-安装前请先保存工作。MK 核对下载文件的 SHA-256 和清单中的字节数，通过后才退出、替换并重启。清单格式错误、下载地址与标签不符或文件校验失败时，MK 会停止自动安装。兼容模式下缺少有效 SHA-256 时，可从官方发布页手动下载。
+安装前请先保存工作。MK 使用构建时内置的公钥验证同一标签下的 `latest.json.sig`，下载后再核对文件的 SHA-256 和字节数。未配置公钥、签名缺失或无效、文件校验失败时均停止自动安装。GitHub API 兼容模式只显示版本和官方发布页，即使接口返回文件哈希也不提供自动安装。
 
-维护者可参考[稳定版清单生成说明](docs/release-manifest.md)，将清单与最终 exe 一同附在 Release 中。
+维护者请参考[清单签名与密钥保管说明](docs/release-manifest.md)。首次启用需要在可信构建中内置公钥，之后每次发版上传最终 exe、`latest.json` 和 `latest.json.sig`。
 
 当前未实现：Authenticode 签名校验、差分更新、失败自动回滚。详见 [docs/AUTO_UPDATE.md](docs/AUTO_UPDATE.md)。
 

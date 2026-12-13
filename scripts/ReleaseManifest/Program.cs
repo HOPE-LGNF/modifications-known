@@ -4,12 +4,121 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ModificationsKnown.Core.Updates;
+
+if (OperatingSystem.IsWindows() && !Console.IsInputRedirected && !Console.IsOutputRedirected && !Console.IsErrorRedirected)
+{
+    Console.OutputEncoding = Encoding.UTF8;
+    if (args.Length == 0) return SigningKeys.FirstRun();
+}
 
 try
 {
-    var verify = args is ["--verify", ..];
-    if ((verify ? args[1..] : args) is not [var exePath, var tag, var directory])
-        throw new ArgumentException("Usage: ReleaseManifest [--verify] <exe> <vMAJOR.MINOR.PATCH> <output-directory>");
+    switch (args)
+    {
+        case ["init", var privateDirectory, var publicDirectory]:
+            SigningKeys.Initialize(privateDirectory, publicDirectory);
+            break;
+        case ["public", var encryptedPem, var destination]:
+            SigningKeys.RecoverPublic(encryptedPem, destination);
+            break;
+        case ["sign", var exe, var tag, var directory, var privatePem, var publicPem]:
+            Sign(exe, tag, directory, privatePem, publicPem);
+            break;
+        case ["verify-signed", var exe, var tag, var directory, var publicPem]:
+        {
+            var release = CheckManifest(exe, tag, directory);
+            var signature = ReadBounded(SignaturePath(directory), ManifestSignatures.MaxSignatureBytes);
+            var keyId = ManifestSignatures.Verify(release.Bytes, signature, [ReadPublic(publicPem)]);
+            Console.WriteLine($"Verified signed manifest and executable for {tag} with key {keyId}");
+            break;
+        }
+        case ["--verify", var exe, var tag, var directory]:
+            CheckManifest(exe, tag, directory);
+            Console.WriteLine($"Verified {ManifestPath(directory)} for {tag}");
+            break;
+        case [var exe, var tag, var directory]:
+        {
+            var release = Generate(exe, tag, directory);
+            Directory.CreateDirectory(directory);
+            var path = ManifestPath(directory);
+            WriteNew(path, release.Bytes);
+            Console.WriteLine($"Local manifest: {path} ({release.Size} bytes, SHA-256 {release.Sha256})");
+            break;
+        }
+        default:
+            throw new ArgumentException("""
+                Usage: ReleaseManifest [--verify] <exe> <vMAJOR.MINOR.PATCH> <directory>
+                       ReleaseManifest init <private-directory> <public-directory>
+                       ReleaseManifest public <encrypted-private-pem> <public-directory>
+                       ReleaseManifest sign <exe> <tag> <directory> <encrypted-private-pem> <public-pem>
+                       ReleaseManifest verify-signed <exe> <tag> <directory> <public-pem>
+                Keep private keys outside Git and releases, preferably under local %LOCALAPPDATA%.
+                """);
+    }
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+static string ManifestPath(string directory) => Path.Combine(Path.GetFullPath(directory), "latest.json");
+static string SignaturePath(string directory) => ManifestPath(directory) + ".sig";
+static string ReadPublic(string path) => Encoding.UTF8.GetString(ReadBounded(path, 4096));
+
+static byte[] ReadBounded(string path, int maximum)
+{
+    using var stream = File.OpenRead(path);
+    var length = stream.Length;
+    if (length > maximum) throw new InvalidDataException("File exceeds the size limit.");
+    var bytes = new byte[length];
+    stream.ReadExactly(bytes);
+    if (stream.ReadByte() != -1) throw new InvalidDataException("File changed while reading.");
+    return bytes;
+}
+
+static void WriteNew(string path, byte[] bytes)
+{
+    using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+    stream.Write(bytes);
+}
+
+static void Sign(string exe, string tag, string directory, string privatePem, string publicPem)
+{
+    var release = CheckManifest(exe, tag, directory);
+    var signaturePath = SignaturePath(directory);
+    if (Path.Exists(signaturePath)) throw new IOException("Refusing to overwrite latest.json.sig.");
+    var pem = ReadPublic(publicPem);
+    using var publicKey = ManifestSignatures.ImportPublic(pem);
+    var keyId = ManifestSignatures.KeyId(publicKey);
+    SigningKeys.CheckLocation(Path.GetDirectoryName(Path.GetFullPath(privatePem))!, directory,
+        Path.GetDirectoryName(Path.GetFullPath(exe))!);
+    SigningKeys.Confirm(tag, release.Sha256, keyId);
+    using var privateKey = SigningKeys.Unlock(privatePem);
+    if (ManifestSignatures.KeyId(privateKey) != keyId)
+        throw new CryptographicException("The private key does not match the selected public key.");
+    var signature = ManifestSignatures.Sign(privateKey, release.Bytes);
+    ManifestSignatures.Verify(release.Bytes, signature, [pem]);
+    // Both files can be replaced while the maintainer reviews the prompt.
+    if (!CheckManifest(exe, tag, directory).Bytes.AsSpan().SequenceEqual(release.Bytes))
+        throw new InvalidDataException("Release changed during confirmation.");
+    WriteNew(signaturePath, signature);
+    Console.WriteLine($"Signed and verified latest.json for {tag} with key {keyId}");
+}
+
+static (byte[] Bytes, string Sha256) CheckManifest(string exe, string tag, string directory)
+{
+    var expected = Generate(exe, tag, directory);
+    var actual = ReadBounded(ManifestPath(directory), expected.Bytes.Length);
+    if (!actual.AsSpan().SequenceEqual(expected.Bytes))
+        throw new InvalidDataException("Manifest differs from the generated bytes for this release.");
+    return (actual, expected.Sha256);
+}
+
+static (byte[] Bytes, string Sha256, long Size) Generate(string exePath, string tag, string directory)
+{
     if (!tag.StartsWith('v') || !Version.TryParse(tag[1..], out var parsed) ||
         parsed.Build < 0 || parsed.Revision >= 0 || parsed.ToString() != tag[1..] ||
         parsed.Major > ushort.MaxValue || parsed.Minor > ushort.MaxValue || parsed.Build > ushort.MaxValue)
@@ -42,27 +151,7 @@ try
     };
     var json = JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true });
     var bytes = Encoding.UTF8.GetBytes(json.ReplaceLineEndings("\n"));
-    var output = Path.Combine(Path.GetFullPath(directory), "latest.json");
-    if (verify)
-    {
-        using var existing = File.OpenRead(output);
-        var actual = new byte[bytes.Length];
-        existing.ReadExactly(actual);
-        if (existing.ReadByte() != -1 || !actual.AsSpan().SequenceEqual(bytes))
-            throw new InvalidDataException("Manifest differs from the generated bytes for this release.");
-        Console.WriteLine($"Verified {output} for {tag}");
-        return 0;
-    }
-    Directory.CreateDirectory(directory);
-    using (var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write))
-        stream.Write(bytes);
-    Console.WriteLine($"Local manifest: {output} ({asset.size} bytes, SHA-256 {asset.sha256})");
-    return 0;
-}
-catch (Exception error)
-{
-    Console.Error.WriteLine(error.Message);
-    return 1;
+    return (bytes, asset.sha256, asset.size);
 }
 
 // The .NET 8 single-file host stores a little-endian bundle offset just before its signature.

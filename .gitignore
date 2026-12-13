@@ -12,3 +12,10 @@ artifacts/
 *.part
 TestResults/
 coverage/
+
+# Only public update keys belong in source control.
+*.pem
+*.pfx
+*.p12
+*.key
+!src/ModificationsKnown.App/UpdateKeys/*.public.pem

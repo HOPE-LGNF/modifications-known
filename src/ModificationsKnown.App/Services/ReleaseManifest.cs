@@ -10,14 +10,14 @@ internal static class ReleaseManifest
 
     // GitHub resolves /latest/download to a tag, then redirects to a temporary CDN URL.
     // Never persist that URL or include its signed query string in an error message.
-    internal static string? CheckRedirect(Uri uri, string? tag)
+    internal static string? CheckRedirect(Uri uri, string? tag, bool signature)
     {
         if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
             throw new JsonException();
         if (uri.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com" or "github-releases.githubusercontent.com")
             return tag;
         const string prefix = GitHubRelease.Pages + "download/";
-        const string suffix = "/latest.json";
+        var suffix = signature ? "/latest.json.sig" : "/latest.json";
         var url = uri.AbsoluteUri;
         if (!url.StartsWith(prefix, StringComparison.Ordinal) || !url.EndsWith(suffix, StringComparison.Ordinal)
             || url.Length <= prefix.Length + suffix.Length) throw new JsonException();

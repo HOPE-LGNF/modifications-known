@@ -14,7 +14,13 @@ public sealed record AppUpdateCheck(
     string Message,
     DateTimeOffset? RetryAt = null,
     bool RequiresInstallVerification = false,
-    long? AssetSize = null);
+    long? AssetSize = null,
+    string? VerifiedKeyId = null)
+{
+    public bool CanInstall => HasUpdate && (RequiresInstallVerification || HasVerifiedAsset);
+    public bool HasVerifiedAsset => HasUpdate && VerifiedKeyId is not null && AssetUrl is not null &&
+        AssetSize is > 0 && GitHubRelease.IsSha256(AssetSha256);
+}
 
 /// <summary>Checks the stable public GitHub release feed.</summary>
 public sealed class AppUpdateService
@@ -36,13 +42,14 @@ public sealed class AppUpdateService
         Path.Combine(AppPaths.CacheDirectory, "github-stable-release.json"), ManifestHttp) { }
 
     /// <summary>The manifest transport must expose 3xx responses so each redirect can be checked.</summary>
-    public AppUpdateService(HttpClient http, TimeProvider clock, string? cachePath = null, HttpClient? manifestHttp = null)
+    public AppUpdateService(HttpClient http, TimeProvider clock, string? cachePath = null, HttpClient? manifestHttp = null,
+        IEnumerable<string>? trustedPublicPems = null)
     {
         _http = http;
         // Reuse the existing API cache, but never let its quota block a newly published attachment.
-        _api = new ReleaseFeed(http, clock, cachePath, GitHubRelease.LatestFeed, CurrentVersion);
+        _api = new ReleaseFeed(http, clock, cachePath, GitHubRelease.LatestFeed, CurrentVersion, []);
         _manifest = new ReleaseFeed(manifestHttp ?? http, clock, Path.ChangeExtension(cachePath, "manifest.json"),
-            ReleaseManifest.Feed, CurrentVersion);
+            ReleaseManifest.Feed, CurrentVersion, (trustedPublicPems ?? UpdateTrust.EmbeddedKeys()).ToArray());
     }
 
     public string CurrentVersion
@@ -78,22 +85,19 @@ public sealed class AppUpdateService
     public async Task<AppUpdateCheck> RecheckConfirmedInstallAsync(AppUpdateCheck confirmed)
     {
         var latest = await CheckAsync(forInstallation: true).ConfigureAwait(false);
-        if (!latest.HasUpdate) return latest;
-        if (confirmed.LatestVersion == latest.LatestVersion && confirmed.ReleaseUrl == latest.ReleaseUrl
+        if (!latest.HasVerifiedAsset) return latest;
+        if (confirmed.HasVerifiedAsset && confirmed.VerifiedKeyId == latest.VerifiedKeyId &&
+            confirmed.LatestVersion == latest.LatestVersion && confirmed.ReleaseUrl == latest.ReleaseUrl
             && confirmed.AssetUrl == latest.AssetUrl && confirmed.AssetSize == latest.AssetSize &&
             string.Equals(confirmed.AssetSha256, latest.AssetSha256, StringComparison.OrdinalIgnoreCase))
             return latest;
-        return latest with { AssetUrl = null, AssetSha256 = null, AssetSize = null, Message = $"Release 或安装文件已变更。请重新确认 v{latest.LatestVersion} 的更新。" };
+        return latest with { AssetUrl = null, AssetSha256 = null, AssetSize = null, VerifiedKeyId = null, Message = $"版本、签名密钥或安装文件已变更。请重新确认 v{latest.LatestVersion} 的更新。" };
     }
 
     private async Task<AppUpdateCheck> CheckReleaseAsync(bool forInstallation)
     {
         var primary = await _manifest.CheckAsync(forInstallation).ConfigureAwait(false);
-        if (!_manifest.AllowFallback)
-        {
-            if (primary.RetryAt.HasValue) _api.RequireInstallVerification();
-            return primary;
-        }
+        if (!_manifest.AllowFallback) return primary;
         var legacy = await _api.CheckAsync(forInstallation).ConfigureAwait(false);
         return legacy with { Message = legacy.Message + "（清单不可用，使用 GitHub API 兼容模式）" };
     }

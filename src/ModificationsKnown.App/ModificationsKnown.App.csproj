@@ -13,7 +13,18 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+    <UpdatePublicKey Include="UpdateKeys/*.public.pem" />
+    <EmbeddedResource Include="@(UpdatePublicKey)" LogicalName="MK.UpdateKeys.%(Filename)%(Extension)" />
   </ItemGroup>
+
+  <Target Name="CheckUpdatePublicKeys" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(RequireUpdateKey)' == 'true' and '@(UpdatePublicKey)' == ''"
+           Text="Release requires a trusted update public key. See docs/release-manifest.md." />
+    <Error Condition="'@(UpdatePublicKey)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(UpdatePublicKey.Filename)', '^[0-9a-f]{64}\.public$'))"
+           Text="Use the original fingerprint.public.pem name from the release tool." />
+    <Error Condition="'@(UpdatePublicKey)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(UpdatePublicKey.FullPath)')), '^-----BEGIN PUBLIC KEY-----\s+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9+/\s]+==\s+-----END PUBLIC KEY-----\s*$'))"
+           Text="UpdateKeys accepts P-256 SPKI public PEM files only. Never include a private key." />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.14" />

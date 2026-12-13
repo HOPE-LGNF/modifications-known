@@ -34,7 +34,7 @@ DiscoverView
 | 扫描/启停/卸载 | BepInEx 文件 | 纯逻辑 | 与来源无关 |
 | 手动关联 | NexusMatch | 强 | `GameScopedId/ModUid` 是 Nexus 标识 |
 | 更新检查/更新 | v3 files/versions/download-link | 强（Nexus 特有） | 已实现；按来源检查最高文件版本，免费账号回退文件页 |
-| 启动器自更新 | GitHub Releases API + asset digest | 弱（可替换为任意发布源） | 已实现 SHA-256 校验；未签名 |
+| 启动器自更新 | GitHub Release 清单及同标签签名 | 官方仓库与编译期公钥 | 验证 ECDSA P-256 清单签名、文件长度和 SHA-256，API 仅供查看 |
 
 ## 必须抽象的边界
 

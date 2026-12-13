@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using Avalonia.Headless.XUnit;
 using ModificationsKnown.App.Services;
 using ModificationsKnown.App.ViewModels;
+using ModificationsKnown.Core.Updates;
 using ModificationsKnown.Infrastructure.Windows;
 
 namespace ModificationsKnown.App.Tests;
@@ -15,7 +17,7 @@ public sealed class AppUpdateServiceTests : IDisposable
     private readonly Clock _clock = new();
 
     [Fact]
-    public async Task Fresh_cache_and_304_keep_the_stable_release_and_install_digest()
+    public async Task Fresh_api_cache_and_304_keep_only_the_stable_version_and_manual_page()
     {
         var requests = 0;
         using var client = new HttpClient(new Handler(request =>
@@ -33,23 +35,28 @@ public sealed class AppUpdateServiceTests : IDisposable
         }));
         var service = new AppUpdateService(client, _clock);
         var first = await service.CheckAsync();
-        Assert.True(first.HasUpdate);
-        Assert.Equal(ReleasePage, first.ReleaseUrl);
-        Assert.Equal(AssetUrl, first.AssetUrl);
-        Assert.Equal(Digest, first.AssetSha256);
-        Assert.Equal("900.0.0", first.LatestVersion);
-        Assert.Equal(first.AssetSha256, (await service.CheckAsync()).AssetSha256);
+        AssertManualRelease(first);
+        AssertManualRelease(await service.CheckAsync());
         Assert.Equal(1, requests);
 
         _clock.Advance(TimeSpan.FromMinutes(10));
         var revalidated = await service.CheckAsync();
-        Assert.True(revalidated.HasUpdate);
-        Assert.Equal(first.LatestVersion, revalidated.LatestVersion);
-        Assert.Equal(first.ReleaseUrl, revalidated.ReleaseUrl);
-        Assert.Equal(first.AssetUrl, revalidated.AssetUrl);
-        Assert.Equal(first.AssetSha256, revalidated.AssetSha256);
-        await service.CheckAsync();
+        AssertManualRelease(revalidated);
+        AssertManualRelease(await service.CheckAsync(forInstallation: true));
         Assert.Equal(2, requests);
+    }
+
+    private static void AssertManualRelease(AppUpdateCheck check)
+    {
+        Assert.True(check.HasUpdate);
+        Assert.Equal(ReleasePage, check.ReleaseUrl);
+        Assert.Equal("900.0.0", check.LatestVersion);
+        Assert.False(check.CanInstall);
+        Assert.False(check.RequiresInstallVerification);
+        Assert.Null(check.VerifiedKeyId);
+        Assert.Null(check.AssetUrl);
+        Assert.Null(check.AssetSha256);
+        Assert.Null(check.AssetSize);
     }
 
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "mk-update-test-" + Guid.NewGuid().ToString("N"));
@@ -71,11 +78,19 @@ public sealed class AppUpdateServiceTests : IDisposable
             Assert.False(request.Headers.Contains("apikey"));
             return ++calls == 2 ? reply.Task : Task.FromResult(Release());
         }));
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var manifest = new HttpClient(new SignedHandler(key, _ =>
+        {
+            if (calls > 0) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            calls++;
+            return Task.FromResult(Manifest());
+        }));
         var shell = new FakeAppShell(new FakeAppSettingsService());
         using var monitor = new GameProcessMonitor(shell.Game);
         var page = new SettingsViewModel(shell, shell.Settings, null!, null!, new FakeFilePickerService(),
             new FakeAppLogger(), new NxmProtocolRegistrar(), null!, null!, null!, monitor,
-            new AppUpdateService(client, _clock, CachePath));
+            new AppUpdateService(client, _clock, CachePath, manifestHttp: manifest,
+                trustedPublicPems: [key.ExportSubjectPublicKeyInfoPem()]));
         await page.CheckAppUpdateCommand.ExecuteAsync(null);
         Assert.True(page.AppUpdateAvailable);
         _clock.Advance(TimeSpan.FromMinutes(5));
@@ -100,7 +115,9 @@ public sealed class AppUpdateServiceTests : IDisposable
         _clock.Advance(TimeSpan.FromMinutes(1));
         await page.CheckAppUpdateCommand.ExecuteAsync(null);
         Assert.Equal(3, calls);
-        Assert.True(page.AppUpdateAvailable);
+        Assert.False(page.AppUpdateAvailable);
+        Assert.Contains("900.0.0", page.AppUpdateStatus);
+        Assert.True(page.OpenReleasePageCommand.CanExecute(null));
         Assert.DoesNotContain("主配额", page.AppUpdateStatus);
     }
 
@@ -257,7 +274,7 @@ public sealed class AppUpdateServiceTests : IDisposable
         var fresh = await restarted.CheckAsync();
         Assert.Equal(original.LatestVersion, fresh.LatestVersion);
         Assert.Null(fresh.AssetSha256);
-        Assert.True(fresh.RequiresInstallVerification);
+        AssertManualRelease(fresh);
         Assert.Equal(1, calls);
         _clock.Advance(TimeSpan.FromMinutes(10));
         var stale = await restarted.CheckAsync();
@@ -269,7 +286,7 @@ public sealed class AppUpdateServiceTests : IDisposable
         _clock.Advance(stale.RetryAt!.Value - _clock.GetUtcNow());
         var rechecked = await new AppUpdateService(client, _clock, CachePath).CheckAsync();
         Assert.True(rechecked.HasUpdate);
-        Assert.True(rechecked.RequiresInstallVerification);
+        AssertManualRelease(rechecked);
         Assert.Equal(original.LatestVersion, rechecked.LatestVersion);
         Assert.Null(rechecked.AssetSha256);
         Assert.Equal(3, calls);
@@ -283,7 +300,8 @@ public sealed class AppUpdateServiceTests : IDisposable
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var revalidated = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         int calls = 0;
-        using var client = new HttpClient(new Handler(request =>
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var client = new HttpClient(new SignedHandler(key, request =>
         {
             if (++calls == 2)
             {
@@ -292,16 +310,18 @@ public sealed class AppUpdateServiceTests : IDisposable
                 return revalidated.Task;
             }
             Assert.Empty(request.Headers.IfNoneMatch);
-            var response = calls == 1 || installResponse == HttpStatusCode.OK ? Release() : new HttpResponseMessage(installResponse);
+            var response = calls == 1 || installResponse == HttpStatusCode.OK ? Manifest() : new HttpResponseMessage(installResponse);
             response.Headers.ETag = new EntityTagHeaderValue("\"release\"");
             return Task.FromResult(response);
         }));
-        await new AppUpdateService(client, _clock, CachePath).CheckAsync();
-        var json = await File.ReadAllTextAsync(CachePath);
-        await File.WriteAllTextAsync(CachePath, json.Replace(Digest, new string('a', 64)).Replace("MK-win-x64.exe", "Other.exe"));
-        var service = new AppUpdateService(client, _clock, CachePath);
+        await SignedService(client, key).CheckAsync();
+        var json = await File.ReadAllTextAsync(ManifestCachePath);
+        await File.WriteAllTextAsync(ManifestCachePath, json.Replace(Digest, new string('a', 64)).Replace("MK-win-x64.exe", "Other.exe"));
+        var service = SignedService(client, key);
         var fresh = await service.CheckAsync();
         Assert.True(fresh.HasUpdate);
+        Assert.True(fresh.RequiresInstallVerification);
+        Assert.Null(fresh.VerifiedKeyId);
         Assert.Null(fresh.AssetSha256);
         Assert.Null(fresh.AssetUrl);
         Assert.Equal(1, calls);
@@ -313,9 +333,13 @@ public sealed class AppUpdateServiceTests : IDisposable
         var cached = await display;
         Assert.True(cached.HasUpdate);
         Assert.Null(cached.AssetSha256);
+        Assert.True(cached.RequiresInstallVerification);
+        Assert.Null(cached.VerifiedKeyId);
         var checkedForInstall = await install;
         Assert.False(checkedForInstall.RequiresInstallVerification);
         Assert.Equal(installResponse == HttpStatusCode.OK, checkedForInstall.HasUpdate);
+        Assert.Equal(installResponse == HttpStatusCode.OK, checkedForInstall.CanInstall);
+        Assert.Equal(installResponse == HttpStatusCode.OK ? ManifestSignatures.KeyId(key) : null, checkedForInstall.VerifiedKeyId);
         Assert.Equal(installResponse == HttpStatusCode.OK ? Digest : null, checkedForInstall.AssetSha256);
         Assert.Equal(installResponse == HttpStatusCode.OK ? AssetUrl : null, checkedForInstall.AssetUrl);
         Assert.Equal(3, calls);
@@ -382,15 +406,16 @@ public sealed class AppUpdateServiceTests : IDisposable
     public async Task Mismatched_304_does_not_authorize_install_or_keep_revalidating_the_wrong_etag()
     {
         var calls = 0;
-        using var client = new HttpClient(new Handler(request =>
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var client = new HttpClient(new SignedHandler(key, request =>
         {
             if (++calls == 2) Assert.Equal("\"old\"", Assert.Single(request.Headers.IfNoneMatch).Tag);
             else Assert.Empty(request.Headers.IfNoneMatch);
-            var response = calls == 2 ? new HttpResponseMessage(HttpStatusCode.NotModified) : Release();
+            var response = calls == 2 ? new HttpResponseMessage(HttpStatusCode.NotModified) : Manifest();
             response.Headers.ETag = new(calls == 1 ? "\"old\"" : "\"new\"");
             return Task.FromResult(response);
         }));
-        var service = new AppUpdateService(client, _clock, CachePath);
+        var service = SignedService(client, key);
         var old = await service.CheckAsync();
         _clock.Advance(TimeSpan.FromMinutes(5));
         var check = await service.RecheckConfirmedInstallAsync(old);
@@ -418,8 +443,12 @@ public sealed class AppUpdateServiceTests : IDisposable
         using var client = new HttpClient(new Handler(_ => Task.FromResult(release)));
         var check = await new AppUpdateService(client, _clock).CheckAsync(forInstallation: true);
         Assert.Equal(accepted, check.HasUpdate);
-        Assert.Equal(accepted ? AssetUrl.Replace("v900.0.0", "v900.0.0-beta") : null, check.AssetUrl);
-        Assert.Equal(accepted ? Digest : null, check.AssetSha256);
+        if (accepted) Assert.Equal(ReleasePage + "-beta", check.ReleaseUrl);
+        Assert.False(check.CanInstall);
+        Assert.False(check.RequiresInstallVerification);
+        Assert.Null(check.AssetUrl);
+        Assert.Null(check.AssetSha256);
+        Assert.Null(check.AssetSize);
     }
 
     [Fact]
@@ -448,19 +477,20 @@ public sealed class AppUpdateServiceTests : IDisposable
     public async Task Cache_with_wrong_feed_asset_or_digest_requires_an_unconditional_fetch(string before, string after)
     {
         var calls = 0;
-        using var client = new HttpClient(new Handler(request =>
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var client = new HttpClient(new SignedHandler(key, request =>
         {
             Assert.Empty(request.Headers.IfNoneMatch);
             if (++calls > 1) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotModified));
-            var release = Release();
+            var release = Manifest();
             release.Headers.ETag = new EntityTagHeaderValue("\"cached\"");
             return Task.FromResult(release);
         }));
-        await new AppUpdateService(client, _clock, CachePath).CheckAsync();
-        var json = await File.ReadAllTextAsync(CachePath);
+        await SignedService(client, key).CheckAsync();
+        var json = await File.ReadAllTextAsync(ManifestCachePath);
         Assert.Contains(before, json);
-        await File.WriteAllTextAsync(CachePath, json.Replace(before, after));
-        var result = await new AppUpdateService(client, _clock, CachePath).CheckAsync();
+        await File.WriteAllTextAsync(ManifestCachePath, json.Replace(before, after));
+        var result = await SignedService(client, key).CheckAsync();
         Assert.False(result.HasUpdate);
         Assert.Null(result.AssetSha256);
         Assert.Contains("304", result.Message);
@@ -476,11 +506,12 @@ public sealed class AppUpdateServiceTests : IDisposable
     public async Task Install_confirmation_expiring_while_dialog_is_open_only_accepts_the_same_verified_asset(string change)
     {
         var calls = 0;
-        using var client = new HttpClient(new Handler(async _ =>
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var client = new HttpClient(new SignedHandler(key, async _ =>
         {
-            if (++calls == 1) return Release();
+            if (++calls == 1) return Manifest();
             if (change == "network") throw new HttpRequestException("offline");
-            var response = Release();
+            var response = Manifest();
             var body = await response.Content.ReadAsStringAsync();
             response.Content = new StringContent(change switch
             {
@@ -491,12 +522,13 @@ public sealed class AppUpdateServiceTests : IDisposable
             });
             return response;
         }));
-        var service = new AppUpdateService(client, _clock);
+        var service = SignedService(client, key);
         var confirmed = await service.CheckAsync(forInstallation: true);
         Assert.Equal(Digest, (await service.RecheckConfirmedInstallAsync(confirmed)).AssetSha256);
         Assert.Equal(1, calls);
         _clock.Advance(TimeSpan.FromMinutes(10));
         var checkedAgain = await service.RecheckConfirmedInstallAsync(confirmed);
+        Assert.Equal(change == "same", checkedAgain.CanInstall);
         Assert.Equal(change == "same" ? AssetUrl : null, checkedAgain.AssetUrl);
         Assert.Equal(change == "same" ? Digest : null, checkedAgain.AssetSha256);
         if (change == "network") Assert.Contains("网络", checkedAgain.Message);
@@ -535,6 +567,40 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.Equal(success, result);
         Assert.Equal(success, File.Exists(destination));
         Assert.Equal(expected?.Length == 64 ? 1 : 0, calls);
+    }
+
+    private string ManifestCachePath => Path.ChangeExtension(CachePath, "manifest.json");
+
+    private AppUpdateService SignedService(HttpClient client, ECDsa key) =>
+        new(client, _clock, CachePath, trustedPublicPems: [key.ExportSubjectPublicKeyInfoPem()]);
+
+    private static HttpResponseMessage Manifest() => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent($$$"""
+            {"schemaVersion":1,"version":"900.0.0","tag":"v900.0.0","channel":"stable",
+             "assets":{"win-x64":{"url":"{{{AssetUrl}}}","sha256":"{{{Digest}}}","size":1234}} }
+            """)
+    };
+
+    private sealed class SignedHandler(ECDsa key, Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        private byte[]? _signature;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/latest.json.sig", StringComparison.Ordinal))
+            {
+                Assert.Empty(request.Headers.IfNoneMatch);
+                Assert.NotNull(_signature);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_signature) };
+            }
+            if (request.RequestUri.Host == "api.github.com") throw new HttpRequestException("offline");
+            Assert.Equal("https://github.com/HOPE-LGNF/modifications-known/releases/latest/download/latest.json", request.RequestUri.AbsoluteUri);
+            var response = await respond(request);
+            _signature = response.StatusCode == HttpStatusCode.OK
+                ? ManifestSignatures.Sign(key, await response.Content.ReadAsByteArrayAsync(cancellationToken)) : null;
+            return response;
+        }
     }
 
     private static HttpResponseMessage Release() => new(HttpStatusCode.OK)
