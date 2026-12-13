@@ -13,23 +13,16 @@ public readonly record struct SaveCardPreferences(
     SaveLayerFont LayerFont = SaveLayerFont.Game,
     SaveCardCharacter CharacterOverride = SaveCardCharacter.Automatic)
 {
+    // The selected image never supplies a character identity to the save reader.
     public SaveCardCharacter ResolveCharacter(string? detectedCharacter) => CharacterOverride switch
     {
         SaveCardCharacter.Experiment or SaveCardCharacter.Milky or SaveCardCharacter.Dune => CharacterOverride,
         _ => detectedCharacter switch
         {
-            "Experiment" => SaveCardCharacter.Experiment,
             "Milky" => SaveCardCharacter.Milky,
             "Dune" => SaveCardCharacter.Dune,
-            _ => SaveCardCharacter.Automatic
+            _ => SaveCardCharacter.Experiment
         }
-    };
-
-    public SaveCardArtwork ResolveArtwork(string? detectedCharacter) => Artwork switch
-    {
-        SaveCardArtwork.LayerIcon or SaveCardArtwork.Screenshot => Artwork,
-        _ => ResolveCharacter(detectedCharacter) == SaveCardCharacter.Automatic
-            ? SaveCardArtwork.Screenshot : SaveCardArtwork.CharacterLoading
     };
 }
 

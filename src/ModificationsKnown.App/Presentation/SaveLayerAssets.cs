@@ -25,8 +25,9 @@ public static class SaveLayerAssets
         if (layer is < 1 or > 12) return null;
         var file = kind switch
         {
-            "loading" when character is "Experiment" or "Milky" or "Dune" => $"loading-{character}.webp",
-            "screenshot" or "loading" => "screenshot.webp",
+            "loading" when character is "Milky" or "Dune" => $"loading-{character}.webp",
+            "loading" => "loading-Experiment.webp",
+            "screenshot" => "screenshot.webp",
             "icon" => "icon.png",
             _ => null
         };

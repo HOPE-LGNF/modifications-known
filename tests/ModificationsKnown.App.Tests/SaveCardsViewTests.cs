@@ -183,14 +183,26 @@ public sealed class SaveCardsViewTests
             var files = new SaveProfileFile[]
             {
                 new("save.sv", 2, DateTime.Today) { Layer = new(12, SaveLayerMeaning.Resume), Character = "Milky" },
-                new("slot_2.sv", 3, DateTime.Today)
+                new("slot_2.sv", 3, DateTime.Today),
+                new("slot_3.sv", 4, DateTime.Today)
+                {
+                    Layer = new(8, SaveLayerMeaning.Current),
+                    Facts = [new("角色", "角色未知")],
+                    Detail = "角色未知"
+                }
             };
             var view = new SavesView { DataContext = await OpenPage(shell, monitor, profile, files) };
             var window = HeadlessWindowHost.Show(view);
             try
             {
                 var cards = view.GetVisualDescendants().OfType<SaveLayerCard>().ToArray();
-                Assert.Equal(2, cards.Length);
+                Assert.Equal(3, cards.Length);
+                var fallback = cards[2].FindControl<SaveCardPicture>("Picture")!;
+                var unknownRow = Assert.IsType<SaveCardRow>(cards[2].DataContext);
+                Assert.Null(unknownRow.Character);
+                Assert.Equal("角色未知", Assert.Single(unknownRow.Facts).Value);
+                Assert.Same(SaveLayerAssets.GetBitmap(8, "loading", "Experiment"), fallback.Source);
+                Assert.Same(fallback.Source, SaveLayerAssets.GetBitmap(8, "loading", "custom"));
                 var art = cards[0].FindControl<SaveCardPicture>("Picture")!;
                 var title = cards[0].FindControl<TextBlock>("LayerName")!;
                 Assert.Equal("地球", title.Text);
@@ -204,11 +216,19 @@ public sealed class SaveCardsViewTests
                 Assert.NotNull(frame);
                 Activate(window, VisibleButton(view, "紧凑列表"));
                 Assert.Equal(new RelativePoint(0, .82, RelativeUnit.Relative), art.CropFocus);
+                settings.Current.SaveCardPreferences = new(CharacterOverride: SaveCardCharacter.Dune);
+                await settings.SaveAsync();
+                Assert.Same(SaveLayerAssets.GetBitmap(8, "loading", "Dune"), fallback.Source);
+                Assert.Same(SaveLayerAssets.GetBitmap(12, "loading", "Dune"), art.Source);
+                Assert.Null(unknownRow.Character);
+                Assert.Equal("角色未知", Assert.Single(unknownRow.Facts).Value);
+                Assert.Equal("Milky", Assert.IsType<SaveCardRow>(cards[0].DataContext).Character);
                 settings.Current.SaveCardPreferences = new(SaveCardArtwork.Screenshot, SaveLayerFont.Interface);
                 await settings.SaveAsync();
                 Assert.NotSame(SaveLayerAssets.GameTitleFont, title.FontFamily);
                 Assert.Same(SaveLayerAssets.GetBitmap(12, "screenshot"), art.Source);
                 Assert.Equal(RelativePoint.Center, art.CropFocus);
+                Assert.Same(SaveLayerAssets.GetBitmap(8, "screenshot"), fallback.Source);
                 settings.Current.SaveCardPreferences = new(SaveCardArtwork.LayerIcon, SaveLayerFont.Interface);
                 await settings.SaveAsync();
                 Assert.Null(art.Source);

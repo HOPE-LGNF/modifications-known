@@ -36,14 +36,14 @@ public sealed class SaveCardPreferencesTests
     [InlineData("Experiment", SaveCardCharacter.Experiment, SaveCardArtwork.CharacterLoading)]
     [InlineData("Milky", SaveCardCharacter.Milky, SaveCardArtwork.CharacterLoading)]
     [InlineData("Dune", SaveCardCharacter.Dune, SaveCardArtwork.CharacterLoading)]
-    [InlineData(null, SaveCardCharacter.Automatic, SaveCardArtwork.Screenshot)]
-    [InlineData("Other", SaveCardCharacter.Automatic, SaveCardArtwork.Screenshot)]
-    [InlineData("1", SaveCardCharacter.Automatic, SaveCardArtwork.Screenshot)]
-    public void AutomaticArtworkFollowsOnlyKnownSaveCharacters(string? detected, SaveCardCharacter expected, SaveCardArtwork artwork)
+    [InlineData(null, SaveCardCharacter.Experiment, SaveCardArtwork.CharacterLoading)]
+    [InlineData("Other", SaveCardCharacter.Experiment, SaveCardArtwork.CharacterLoading)]
+    [InlineData("1", SaveCardCharacter.Experiment, SaveCardArtwork.CharacterLoading)]
+    public void AutomaticArtworkUsesExperimentWhenTheSaveCharacterIsUnknown(string? detected, SaveCardCharacter expected, SaveCardArtwork artwork)
     {
         var prefs = new AppSettings().SaveCardPreferences;
         Assert.Equal(expected, prefs.ResolveCharacter(detected));
-        Assert.Equal(artwork, prefs.ResolveArtwork(detected));
+        Assert.Equal(artwork, prefs.Artwork);
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public sealed class SaveCardPreferencesTests
     {
         var prefs = new SaveCardPreferences(CharacterOverride: SaveCardCharacter.Dune);
         Assert.Equal(SaveCardCharacter.Dune, prefs.ResolveCharacter(null));
-        Assert.Equal(SaveCardArtwork.CharacterLoading, prefs.ResolveArtwork(null));
+        Assert.Equal(SaveCardArtwork.CharacterLoading, prefs.Artwork);
         foreach (var art in new[] { SaveCardArtwork.Screenshot, SaveCardArtwork.LayerIcon })
         {
             var settings = new AppSettings
@@ -62,7 +62,7 @@ public sealed class SaveCardPreferencesTests
             var restored = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
             Assert.Equal(settings.SaveCardPreferences, restored.SaveCardPreferences);
             Assert.True(restored.CompactSaveList);
-            Assert.Equal(art, restored.SaveCardPreferences.ResolveArtwork("Milky"));
+            Assert.Equal(art, restored.SaveCardPreferences.Artwork);
         }
     }
 }

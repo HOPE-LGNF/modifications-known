@@ -83,6 +83,20 @@ public class SaveProfileReaderTests
     }
 
     [Fact]
+    public void MetadataOnlyLayerRetainsUnknownCharacterAlongsideTheReadError()
+    {
+        using var temp = new TempDirectory();
+        var profile = temp.CreateDirectory("profile");
+        File.WriteAllText(Path.Combine(profile, "slot_3.sv"), "broken");
+        File.WriteAllText(Path.Combine(profile, "slot_3.sv.meta"), """{"BiomeIndex":7,"UseVanillaLayerSpawn":false}""");
+        var file = Assert.Single(SaveProfileReader.Read(profile, Game(temp, KnownGameProfiles.Full)).Files);
+        Assert.Equal(new SaveLayer(8, SaveLayerMeaning.Current), file.Layer);
+        Assert.Null(file.Character);
+        Assert.Contains(new SaveCardFact("角色", "角色未知"), file.Facts);
+        Assert.Contains("无法解读", file.Detail);
+    }
+
+    [Fact]
     public void TogetherWorldPlayerRulesAndQolBundlesHaveDistinctRoles()
     {
         using var temp = new TempDirectory();

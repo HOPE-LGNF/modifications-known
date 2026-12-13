@@ -88,7 +88,7 @@ public partial class SaveLayerCard : UserControl
     private void UpdateArt(SaveCardRow row, int layer)
     {
         var side = IsCompact;
-        var artwork = Preferences.ResolveArtwork(row.Character);
+        var artwork = Preferences.Artwork;
         var loading = artwork == SaveCardArtwork.CharacterLoading;
         var iconOnly = artwork == SaveCardArtwork.LayerIcon;
         var right = loading && !side;

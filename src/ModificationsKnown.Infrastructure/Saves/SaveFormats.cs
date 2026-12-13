@@ -236,7 +236,8 @@ internal sealed class SaveFormats
                 facts.Add(new("本局用时", $"{(long)duration.TotalHours}:{duration.Minutes:D2}:{duration.Seconds:D2}"));
             }
             if (Seed is { } seed) facts.Add(new("种子", seed.ToString()));
-            if (CharacterLabel is not null) facts.Add(new(world ? "房主角色" : "角色", CharacterLabel));
+            if (CharacterLabel is not null || _layer is not null)
+                facts.Add(new(world ? "房主角色" : "角色", CharacterLabel ?? "角色未知"));
             if (Saved is not null) facts.Add(new("保存于", Saved));
             facts.AddRange(Extras);
             var summary = facts.Select(f => $"{f.Label} {f.Value}");
