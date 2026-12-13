@@ -819,9 +819,9 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         var downloaded = Path.Combine(downloadDirectory, $"ModificationsKnown-{Guid.NewGuid():N}.exe");
 
         AppUpdateStatus = "正在下载更新…";
-        if (!await _appUpdates.DownloadAsync(check.AssetUrl, downloaded, check.AssetSha256))
+        if (!await _appUpdates.DownloadAsync(check.AssetUrl, downloaded, check.AssetSha256, expectedSize: check.AssetSize))
         {
-            AppUpdateStatus = "下载校验失败（SHA-256 不匹配或网络失败），已打开 Release 页。";
+            AppUpdateStatus = "下载失败或文件大小、SHA-256 校验未通过。已打开官方发布页。";
             OpenReleasePage();
             return;
         }

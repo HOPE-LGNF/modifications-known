@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace ModificationsKnown.App.Services;
 
-internal sealed record GitHubRelease(string Tag, string Page, string? AssetUrl, string? Sha256)
+internal sealed record GitHubRelease(string Tag, string Page, string? AssetUrl, string? Sha256, long? Size = null)
 {
     internal const string LatestFeed = "https://api.github.com/repos/HOPE-LGNF/modifications-known/releases/latest";
     internal const string Pages = "https://github.com/HOPE-LGNF/modifications-known/releases/";
@@ -30,9 +30,9 @@ internal sealed record GitHubRelease(string Tag, string Page, string? AssetUrl, 
 }
 
 internal sealed record GitHubReleaseCache(string Feed, GitHubRelease? Release, string? ETag, DateTimeOffset VerifiedAt,
-    string? FailureReason, DateTimeOffset? RetryAt, int BackoffStep)
+    string? FailureReason, DateTimeOffset? RetryAt, int BackoffStep, bool AllowFallback = false)
 {
-    internal static GitHubReleaseCache? Read(string? path)
+    internal static GitHubReleaseCache? Read(string? path, string feed)
     {
         if (path is null || !File.Exists(path)) return null;
         try
@@ -40,8 +40,9 @@ internal sealed record GitHubReleaseCache(string Feed, GitHubRelease? Release, s
             using var stream = File.OpenRead(path);
             if (stream.Length > 64 * 1024) return null;
             var entry = JsonSerializer.Deserialize<GitHubReleaseCache>(stream);
-            if (entry?.Feed != GitHubRelease.LatestFeed) return null;
-            if (entry.Release?.IsValid() != true)
+            if (entry?.Feed != feed) return null;
+            if (entry.Release is not { } release || !release.IsValid() ||
+                (feed == ReleaseManifest.Feed && !ReleaseManifest.IsValidCachedRelease(release)))
                 return entry with { Release = null, ETag = null };
             return entry;
         }

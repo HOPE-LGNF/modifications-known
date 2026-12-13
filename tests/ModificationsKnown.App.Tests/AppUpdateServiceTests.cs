@@ -557,6 +557,9 @@ public sealed class AppUpdateServiceTests : IDisposable
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => respond(request);
+            // Exercise the legacy API contract with an older release that has no manifest.
+            => request.RequestUri!.AbsoluteUri == "https://github.com/HOPE-LGNF/modifications-known/releases/latest/download/latest.json"
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))
+                : respond(request);
     }
 }

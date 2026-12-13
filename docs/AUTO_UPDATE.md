@@ -1,6 +1,6 @@
 # 模组与启动器更新
 
-> 最近核对：2026-12-05，Windows 桌面预览分支。
+> 最近核对：2026-12-13，Windows 桌面预览分支。
 
 ## 1. 模组更新检查
 
@@ -68,36 +68,15 @@ Together 这类归档的严格路径：
 
 ## 3. 启动器自更新
 
-入口为设置里的 **启动器更新**。默认查询 GitHub 稳定发布。成功检查有短期缓存，过期后支持 ETag 条件请求。同一时刻的检查共用请求。遇到主配额耗尽、次级限流、普通拒绝或网络暂时不可用时，设置页显示对应原因；有重试时间时按本地时区显示。冷却期内可打开官方发布页人工查看。旧缓存可用于说明上次见到的版本，失败状态不提供自动安装。
+在「设置 → 启动器更新」点击「检查更新」。成功结果可复用 5 分钟，过期后按来源携带 ETag 请求。并发检查共享一次请求。清单与 API 的缓存、失败退避及重试时间相互独立，API 的旧限流记录不会阻止读取清单。
 
-实现（`AppUpdateService`）：
+1. 优先请求 [GitHub Latest 的清单附件](https://github.com/HOPE-LGNF/modifications-known/releases/latest/download/latest.json)。检查与下载此附件均不需要 REST API 配额。清单上限 64 KiB，标签、三段稳定版本、`win-x64` 文件位置、字节数和 SHA-256 必须一致。见[生成工具及发布步骤](release-manifest.md)。
+2. 若旧版缺少附件（404 或 410），5 分钟内复用缺失结果。网络或服务暂时不可用也会触发兼容检查，按响应头或退避时间恢复。兼容路径查询 GitHub REST API 的 `releases/latest`，沿用原先的稳定版筛选和资产 `digest` 校验。API 冷却期间仍可打开官方发布页。
+3. 如果下载到的清单无效、重定向指向未知来源或标签不匹配，MK 会停止自动安装，不使用旧的 API 结果替代。磁盘缓存只提供提示。重启后若要安装，必须取得完整的在线响应，单凭 304 无法开始安装。
+4. 版本由 `VersionText.IsNewer` 与本地程序集版本比较。用户确认后，再核对版本、发布页、地址、字节数和摘要。如内容变化，需重新确认。兼容接口缺少有效 SHA-256 时只打开官方发布页。
+5. 程序下载至 `%TEMP%\ModificationsKnown-update`，边下载边计算 SHA-256。清单来源另外核对实际字节数。校验失败不会替换当前版本。校验通过后，PowerShell 辅助脚本等待 MK 退出、备份旧文件、替换并重启。
 
-1. `GET https://api.github.com/repos/HOPE-LGNF/modifications-known/releases/latest`；
-2. 解析 `tag_name`、`html_url`、`assets`；
-3. 用 `VersionText.IsNewer` 比较当前程序集版本；
-4. 选择 `win-x64` 的 `.exe` 资产；
-5. 读取 GitHub asset 的 `digest`（`sha256:...`）；
-6. 下载到 `%TEMP%\ModificationsKnown-update`；
-7. 边下载边计算 SHA-256，与 digest 比较；
-8. 匹配后启动 PowerShell 辅助脚本：
-   - 等待当前 MK 进程退出；
-   - 覆盖原 exe；
-   - 启动新 exe；
-   - 删除脚本自身；
-9. 当前进程退出。
-
-校验策略：
-
-- **有 digest**：必须匹配，否则删除下载、拒绝替换；
-- **无 digest**：不自动安装，只打开 Release 页；
-- 下载/校验失败：不覆盖当前版本。
-
-尚未实现：
-
-- Authenticode / 代码签名验证；
-- 差分更新；
-- 替换失败自动回滚旧 exe；
-- 预览/稳定双通道（当前 `/releases/latest` 不返回预发布，Beta 需手动下载）。
+SHA-256 用于确认下载与清单一致。此版本尚未验证发布者数字签名，也不提供差分更新或独立预览通道。
 
 ## 4. 主流启动器的做法（调研）
 
