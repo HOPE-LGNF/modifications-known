@@ -16,6 +16,44 @@ namespace ModificationsKnown.App.Tests;
 
 public class SettingsRowTests
 {
+    [AvaloniaTheory]
+    [InlineData(PhysicalKey.Enter, true)]
+    [InlineData(PhysicalKey.Escape, true)]
+    [InlineData(PhysicalKey.Space, false)]
+    public void DisableWarningHighlightsKeepingProtectionAndOnlyTurnsOffOnExplicitChoice(PhysicalKey key, bool expected)
+    {
+        var settings = new FakeAppSettingsService();
+        var shell = new FakeAppShell(settings);
+        using var monitor = new GameProcessMonitor(shell.Game);
+        var owner = HeadlessWindowHost.Show(new Border());
+        try
+        {
+            var dialogs = new UserDialogService(() => owner, null!);
+            var model = new SettingsViewModel(shell, settings, null!, null!, new FakeFilePickerService(), new FakeAppLogger(),
+                new NxmProtocolRegistrar(), dialogs, null!, null!, monitor);
+            model.ConfirmBeforeDelete = false;
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(owner.OwnedWindows.OfType<ConfirmDialog>());
+            var keep = dialog.FindControl<Button>("CancelButton")!;
+            var disable = dialog.FindControl<Button>("ConfirmButton")!;
+            Assert.Equal("保持开启", keep.Content);
+            Assert.Equal("仍然关闭", disable.Content);
+            Assert.Contains("Primary", keep.Classes);
+            Assert.DoesNotContain("Primary", disable.Classes);
+            Assert.Same(keep, dialog.FocusManager!.GetFocusedElement());
+            if (!expected) Assert.True(disable.Focus());
+            dialog.KeyPressQwerty(key, RawInputModifiers.None);
+            if (dialog.IsVisible) dialog.KeyReleaseQwerty(key, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(dialog.IsVisible);
+            Assert.Equal(expected, model.ConfirmBeforeDelete);
+            Assert.Equal(!expected, model.HasUnsavedChanges);
+            Assert.True(settings.Current.ConfirmBeforeDelete);
+            Assert.Equal(0, settings.SaveCount);
+        }
+        finally { HeadlessWindowHost.Close(owner); }
+    }
+
     [AvaloniaFact]
     public async Task WholeRowAndKeyboardChangeDraftWithAccessibleTextAndKeepTheDeletionWarning()
     {

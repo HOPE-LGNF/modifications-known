@@ -722,7 +722,7 @@ public sealed class InstalledUpdateStateTests
 
     private sealed class ConfirmDialogs : IUserDialogService
     {
-        public Task<bool> ConfirmAsync(string title, string message, string confirmText, string cancelText) => Task.FromResult(true);
+        public Task<bool> ConfirmAsync(string title, string message, string confirmText, string cancelText, bool preferCancel = false) => Task.FromResult(true);
         public Task<bool> ConfirmDangerAsync(string title, string message, string confirmText, string cancelText, string? warning) => Task.FromResult(true);
         public bool CancelUpdate { get; init; }
         public string? UpdateMessage { get; private set; }

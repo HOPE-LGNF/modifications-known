@@ -30,7 +30,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
     private readonly GameProcessMonitor _processMonitor;
     private readonly DataLocationService _dataLocation = new();
     private readonly BepInExInstaller _bepInExInstaller;
-    private readonly AppUpdateService _appUpdates = new();
+    private readonly AppUpdateService _appUpdates;
     private bool _loadingSettings;
 
     [ObservableProperty]
@@ -204,8 +204,10 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         IUserDialogService dialogs,
         GameInstanceStore instances,
         InstanceDeletionService deletion,
-        GameProcessMonitor processMonitor)
+        GameProcessMonitor processMonitor,
+        AppUpdateService? appUpdates = null)
     {
+        _appUpdates = appUpdates ?? new AppUpdateService();
         _shell = shell;
         _settings = settings;
         _locator = locator;
@@ -726,7 +728,8 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
             "关闭删除确认",
             "关闭后，删除模组将不再弹出二次确认，误删无法从 MK 内恢复。\n\n建议保持开启。",
             "仍然关闭",
-            "保持开启");
+            "保持开启",
+            preferCancel: true);
         // A synchronous dismissal can arrive while the switch is still writing its two-way binding.
         if (confirmation.IsCompleted) await Task.Yield();
         if (!await confirmation) ConfirmBeforeDelete = true;
@@ -746,6 +749,7 @@ public partial class SettingsViewModel : ObservableObject, IAsyncPage
         if (IsCheckingAppUpdate) return;
 
         IsCheckingAppUpdate = true;
+        AppUpdateAvailable = false;
         AppUpdateStatus = "正在检查更新…";
         try
         {

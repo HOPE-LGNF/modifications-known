@@ -10,7 +10,7 @@ public sealed record UpdateModChoice(bool Backup);
 
 public interface IUserDialogService
 {
-    Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消");
+    Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", bool preferCancel = false);
 
     Task<bool> ConfirmDangerAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", string? warning = null);
 
@@ -52,12 +52,13 @@ public sealed class UserDialogService : IUserDialogService
         string title,
         string message,
         string confirmText = "确认",
-        string cancelText = "取消")
+        string cancelText = "取消",
+        bool preferCancel = false)
     {
         var owner = _ownerProvider();
         if (owner is null) return false;
 
-        var dialog = new ConfirmDialog(title, message, confirmText, cancelText, showCancel: true);
+        var dialog = new ConfirmDialog(title, message, confirmText, cancelText, showCancel: true, preferCancel: preferCancel);
         return await dialog.ShowDialog<bool>(owner);
     }
 

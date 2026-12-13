@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Avalonia.Headless.XUnit;
 using ModificationsKnown.App.Services;
+using ModificationsKnown.App.ViewModels;
+using ModificationsKnown.Infrastructure.Windows;
 
 namespace ModificationsKnown.App.Tests;
 
@@ -55,6 +58,50 @@ public sealed class AppUpdateServiceTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+    }
+
+    [AvaloniaFact]
+    public async Task Manual_checks_hide_stale_install_and_explain_cooldown_until_retry()
+    {
+        var calls = 0;
+        var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new HttpClient(new Handler(request =>
+        {
+            Assert.Null(request.Headers.Authorization);
+            Assert.False(request.Headers.Contains("apikey"));
+            return ++calls == 2 ? reply.Task : Task.FromResult(Release());
+        }));
+        var shell = new FakeAppShell(new FakeAppSettingsService());
+        using var monitor = new GameProcessMonitor(shell.Game);
+        var page = new SettingsViewModel(shell, shell.Settings, null!, null!, new FakeFilePickerService(),
+            new FakeAppLogger(), new NxmProtocolRegistrar(), null!, null!, null!, monitor,
+            new AppUpdateService(client, _clock, CachePath));
+        await page.CheckAppUpdateCommand.ExecuteAsync(null);
+        Assert.True(page.AppUpdateAvailable);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        var checking = page.CheckAppUpdateCommand.ExecuteAsync(null);
+        Assert.True(page.IsCheckingAppUpdate);
+        var staleInstallVisible = page.AppUpdateAvailable;
+        var limited = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        limited.Headers.Add("X-RateLimit-Remaining", "0");
+        reply.SetResult(limited);
+        await checking;
+        Assert.False(staleInstallVisible);
+        Assert.False(page.IsCheckingAppUpdate);
+        Assert.False(page.AppUpdateAvailable);
+        Assert.Contains("主配额", page.AppUpdateStatus);
+        Assert.Contains("同一公网 IP", page.AppUpdateStatus);
+        Assert.DoesNotContain("未重新请求", page.AppUpdateStatus);
+        await page.CheckAppUpdateCommand.ExecuteAsync(null);
+        Assert.Contains("未重新请求", page.AppUpdateStatus);
+        Assert.Contains("本地时间", page.AppUpdateStatus);
+        Assert.True(page.OpenReleasePageCommand.CanExecute(null));
+        Assert.Equal(2, calls);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await page.CheckAppUpdateCommand.ExecuteAsync(null);
+        Assert.Equal(3, calls);
+        Assert.True(page.AppUpdateAvailable);
+        Assert.DoesNotContain("主配额", page.AppUpdateStatus);
     }
 
     [Fact]
@@ -119,11 +166,67 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.False(result.HasUpdate);
         var restarted = new AppUpdateService(client, _clock, CachePath);
         _clock.Advance(TimeSpan.FromSeconds(seconds - 1));
-        Assert.Equal(result, await restarted.CheckAsync());
+        var cached = await restarted.CheckAsync();
+        Assert.Contains("未重新请求", cached.Message);
+        Assert.EndsWith(result.Message, cached.Message);
+        Assert.Equal(result with { Message = cached.Message }, cached);
         Assert.Equal(1, calls);
         _clock.Advance(TimeSpan.FromSeconds(1));
         Assert.True((await restarted.CheckAsync()).HasUpdate);
         Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(-7200, 240, 120, 0, 240)]
+    [InlineData(7200, 240, 360, 0, 360)]
+    [InlineData(7200, -10, -20, 0, 60)]
+    [InlineData(7200, 240, 120, 90, 150)]
+    public async Task Server_dates_preserve_the_actual_cooldown_even_when_the_local_clock_is_wrong(
+        int skew, int resetSeconds, int retrySeconds, int age, int expectedSeconds)
+    {
+        var now = _clock.GetUtcNow();
+        var server = now.AddSeconds(skew);
+        var calls = 0;
+        using var client = new HttpClient(new Handler(_ =>
+        {
+            if (++calls > 1) return Task.FromResult(Release());
+            var response = new HttpResponseMessage(HttpStatusCode.Forbidden);
+            response.Headers.Date = server;
+            response.Headers.Age = TimeSpan.FromSeconds(age);
+            response.Headers.Add("X-RateLimit-Remaining", "0");
+            response.Headers.Add("X-RateLimit-Reset", server.AddSeconds(resetSeconds).ToUnixTimeSeconds().ToString());
+            response.Headers.RetryAfter = new(server.AddSeconds(retrySeconds));
+            return Task.FromResult(response);
+        }));
+        var result = await new AppUpdateService(client, _clock, CachePath).CheckAsync();
+        Assert.Equal(now.AddSeconds(expectedSeconds), result.RetryAt);
+        _clock.Advance(TimeSpan.FromSeconds(expectedSeconds - 1));
+        var restarted = new AppUpdateService(client, _clock, CachePath);
+        var cached = await restarted.CheckAsync(forInstallation: true);
+        Assert.Contains("未重新请求", cached.Message);
+        Assert.Equal(result.RetryAt, cached.RetryAt);
+        Assert.False(cached.HasUpdate);
+        Assert.Equal(1, calls);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True((await restarted.CheckAsync()).HasUpdate);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(403, "API rate limit exceeded", "请求过于频繁")]
+    [InlineData(429, "API rate limit exceeded", "请求过于频繁")]
+    [InlineData(403, "{\"message\":\"Forbidden\",\"detail\":\"API rate limit exceeded\"}", "拒绝访问")]
+    public async Task Positive_remaining_does_not_report_exhaustion_or_assume_the_primary_reset(
+        int status, string body, string reason)
+    {
+        var response = new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) };
+        response.Headers.Add("X-RateLimit-Remaining", "7");
+        response.Headers.Add("X-RateLimit-Reset", _clock.GetUtcNow().AddHours(1).ToUnixTimeSeconds().ToString());
+        using var client = new HttpClient(new Handler(_ => Task.FromResult(response)));
+        var result = await new AppUpdateService(client, _clock).CheckAsync();
+        Assert.DoesNotContain("主配额", result.Message);
+        Assert.Contains(reason, result.Message);
+        Assert.Equal(_clock.GetUtcNow().AddSeconds(reason == "拒绝访问" ? 15 : 60), result.RetryAt);
     }
 
     [Theory]
@@ -216,6 +319,107 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.Equal(installResponse == HttpStatusCode.OK ? Digest : null, checkedForInstall.AssetSha256);
         Assert.Equal(installResponse == HttpStatusCode.OK ? AssetUrl : null, checkedForInstall.AssetUrl);
         Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task Expiring_release_metadata_does_not_cancel_a_persisted_cooldown()
+    {
+        var calls = 0;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            if (++calls == 2)
+            {
+                var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                limited.Headers.RetryAfter = new(TimeSpan.FromMinutes(2));
+                return Task.FromResult(limited);
+            }
+            Assert.Empty(request.Headers.IfNoneMatch);
+            var release = Release();
+            release.Headers.ETag = new("\"original\"");
+            return Task.FromResult(release);
+        }));
+        var service = new AppUpdateService(client, _clock, CachePath);
+        await service.CheckAsync();
+        _clock.Advance(TimeSpan.FromDays(7) - TimeSpan.FromMinutes(1));
+        var failure = await service.CheckAsync();
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        var restarted = new AppUpdateService(client, _clock, CachePath);
+        var blocked = await restarted.CheckAsync(forInstallation: true);
+        Assert.Equal(failure.RetryAt, blocked.RetryAt);
+        Assert.Empty(blocked.LatestVersion);
+        Assert.False(blocked.HasUpdate);
+        Assert.Equal(2, calls);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.True((await restarted.CheckAsync()).HasUpdate);
+        Assert.Equal(3, calls);
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(-1)]
+    public async Task Expired_or_future_release_in_memory_is_not_reused_on_a_304(int ageDays)
+    {
+        var calls = 0;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            Assert.Empty(request.Headers.IfNoneMatch);
+            if (++calls > 1) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotModified));
+            var release = Release();
+            release.Headers.ETag = new("\"original\"");
+            return Task.FromResult(release);
+        }));
+        var service = new AppUpdateService(client, _clock, CachePath);
+        Assert.True((await service.CheckAsync()).HasUpdate);
+        _clock.Advance(TimeSpan.FromDays(ageDays));
+        var check = await service.CheckAsync(forInstallation: true);
+        Assert.Contains("304", check.Message);
+        Assert.False(check.HasUpdate);
+        Assert.Null(check.AssetSha256);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task Mismatched_304_does_not_authorize_install_or_keep_revalidating_the_wrong_etag()
+    {
+        var calls = 0;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            if (++calls == 2) Assert.Equal("\"old\"", Assert.Single(request.Headers.IfNoneMatch).Tag);
+            else Assert.Empty(request.Headers.IfNoneMatch);
+            var response = calls == 2 ? new HttpResponseMessage(HttpStatusCode.NotModified) : Release();
+            response.Headers.ETag = new(calls == 1 ? "\"old\"" : "\"new\"");
+            return Task.FromResult(response);
+        }));
+        var service = new AppUpdateService(client, _clock, CachePath);
+        var old = await service.CheckAsync();
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        var check = await service.RecheckConfirmedInstallAsync(old);
+        Assert.False(check.HasUpdate);
+        Assert.Null(check.AssetSha256);
+        Assert.Contains("304", check.Message);
+        Assert.Equal(2, calls);
+        _clock.Advance(check.RetryAt!.Value - _clock.GetUtcNow());
+        Assert.True((await service.CheckAsync()).HasUpdate);
+        Assert.Equal(3, calls);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task Stable_feed_uses_GitHub_release_flags_even_for_a_beta_tag(bool draft, bool preview, bool accepted)
+    {
+        var release = Release();
+        var json = (await release.Content.ReadAsStringAsync()).Replace("v900.0.0", "v900.0.0-beta");
+        var body = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        body["draft"] = draft;
+        body["prerelease"] = preview;
+        release.Content = new StringContent(body.ToJsonString());
+        using var client = new HttpClient(new Handler(_ => Task.FromResult(release)));
+        var check = await new AppUpdateService(client, _clock).CheckAsync(forInstallation: true);
+        Assert.Equal(accepted, check.HasUpdate);
+        Assert.Equal(accepted ? AssetUrl.Replace("v900.0.0", "v900.0.0-beta") : null, check.AssetUrl);
+        Assert.Equal(accepted ? Digest : null, check.AssetSha256);
     }
 
     [Fact]

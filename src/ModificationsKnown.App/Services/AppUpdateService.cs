@@ -42,7 +42,7 @@ public sealed class AppUpdateService
     private string? _failureReason;
     private EntityTagHeaderValue? _etag;
     private DateTimeOffset _verifiedAt;
-    private AppUpdateCheck? _failure;
+    private DateTimeOffset? _retryAt;
     private int _backoffStep;
 
     public AppUpdateService() : this(Http, TimeProvider.System, Path.Combine(AppPaths.CacheDirectory, "github-stable-release.json")) { }
@@ -102,17 +102,23 @@ public sealed class AppUpdateService
             _loaded = true;
         }
         var now = _clock.GetUtcNow();
-        if (_failure?.RetryAt > now) return _failure;
+        if (_release is not null && (_verifiedAt > now || now - _verifiedAt >= TimeSpan.FromDays(7)))
+        {
+            _release = null;
+            _etag = null;
+            _receivedReleaseThisSession = false;
+        }
+        if (_retryAt is { } retryAt && retryAt > now)
+            return DescribeFailure($"冷却中，沿用上次检查结果，未重新请求 GitHub。{_failureReason}", retryAt);
         var requireBody = forInstallation && !_receivedReleaseThisSession;
-        if (!requireBody && _failureReason is null && _release is not null
-            && now - _verifiedAt >= TimeSpan.Zero && now - _verifiedAt < CacheLifetime)
+        if (!requireBody && _failureReason is null && _release is not null && now - _verifiedAt < CacheLifetime)
         {
             var cached = Describe(_release);
             return cached with { Message = $"上次检查（本地时间 {LocalTime(_verifiedAt)}）：{cached.Message}" };
         }
         var result = await RefreshAsync(requireBody).ConfigureAwait(false);
         new GitHubReleaseCache(GitHubRelease.LatestFeed, _release, _etag?.ToString(), _verifiedAt,
-            _failureReason, _failure?.RetryAt, _backoffStep).Save(_cachePath);
+            _failureReason, _retryAt, _backoffStep).Save(_cachePath);
         return result;
     }
 
@@ -128,9 +134,14 @@ public sealed class AppUpdateService
             using var response = await _http.SendAsync(request).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
-                if (_release is null || request.Headers.IfNoneMatch.Count == 0)
+                if (requireBody || _release is null || _etag is null || request.Headers.IfNoneMatch.Count == 0)
                     return Failure("GitHub 返回 304，但此次请求需要完整的 Release 信息。");
-                if (response.Headers.ETag is { Tag: not "*" } newTag) _etag = newTag;
+                // If-None-Match uses weak comparison, so only compare the opaque tags.
+                if (response.Headers.ETag is { } returned && returned.Tag != _etag.Tag)
+                {
+                    _etag = null;
+                    return Failure("GitHub 返回 304，但 ETag 与上次确认的 Release 不符。");
+                }
             }
             else
             {
@@ -141,7 +152,7 @@ public sealed class AppUpdateService
                 _etag = response.Headers.ETag is { Tag: not "*" } newTag ? newTag : null;
             }
             _verifiedAt = _clock.GetUtcNow();
-            _failure = null;
+            _retryAt = null;
             _failureReason = null;
             _backoffStep = 0;
             return Describe(_release);
@@ -164,28 +175,53 @@ public sealed class AppUpdateService
     {
         var status = (int)response.StatusCode;
         var now = _clock.GetUtcNow();
-        var retry = response.Headers.RetryAfter;
-        var retryAt = retry?.Date ?? (retry?.Delta is { } delay && delay <= DateTimeOffset.MaxValue - now ? now + delay : null);
+        var headers = response.Headers;
+        // Absolute deadlines use GitHub's clock. Persist only the equivalent local deadline.
+        DateTimeOffset? Deadline(TimeSpan? delay) => delay is { } value && value > TimeSpan.Zero
+            && value <= DateTimeOffset.MaxValue - now ? now + value : null;
+        DateTimeOffset? ServerDeadline(DateTimeOffset? at) => headers.Date is { } date
+            ? Deadline(at - date - headers.Age.GetValueOrDefault()) : Deadline(at - now);
+
+        var retry = headers.RetryAfter;
+        var retryAt = retry?.Delta is { } delta ? Deadline(delta) : ServerDeadline(retry?.Date);
         if (status is not (403 or 429)) return Failure($"GitHub 返回 HTTP {status}，检查失败。", retryAt);
 
-        var exhausted = response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.Contains("0");
-        var secondary = body.Contains("secondary rate limit", StringComparison.OrdinalIgnoreCase)
-            || body.Contains("abuse detection", StringComparison.OrdinalIgnoreCase);
-        var primary = exhausted || body.Contains("API rate limit exceeded", StringComparison.OrdinalIgnoreCase);
-        if (!primary && !secondary && retry is null && status == 403)
+        var remaining = ReadCount(headers, "X-RateLimit-Remaining");
+        var message = ErrorMessage(body);
+        var secondary = message.Contains("secondary rate limit", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("abuse detection", StringComparison.OrdinalIgnoreCase);
+        var exceeded = message.Contains("API rate limit exceeded", StringComparison.OrdinalIgnoreCase);
+        var primary = remaining == 0 || remaining is null && exceeded && !secondary;
+        if (!primary && !exceeded && !secondary && retry is null && status == 403)
             return Failure("GitHub 拒绝访问（HTTP 403）。");
 
-        if ((primary || status == 429 && !secondary && remaining is null)
-            && response.Headers.TryGetValues("X-RateLimit-Reset", out var reset)
-            && long.TryParse(reset.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
-            && seconds is >= 0 and <= 253402300799)
-        {
-            var resetAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            if (retryAt is null || resetAt > retryAt && primary) retryAt = resetAt;
-        }
-        var reason = secondary || status == 403 && !primary ? "触发次级限流"
+        if ((primary || status == 429 && !secondary && remaining is null && retryAt is null)
+            && ReadCount(headers, "X-RateLimit-Reset") is long seconds and <= 253402300799
+            && ServerDeadline(DateTimeOffset.FromUnixTimeSeconds(seconds)) is { } resetAt
+            && (retryAt is null || resetAt > retryAt))
+            retryAt = resetAt;
+
+        var reason = secondary || status == 403 && !primary && !exceeded ? "触发次级限流"
             : primary ? "主配额已用尽" : "请求过于频繁";
-        return Failure($"GitHub {reason}（HTTP {status}）。", retryAt, limited: true);
+        var explanation = primary && !secondary ? "同一公网 IP 的匿名请求会共享额度。" : string.Empty;
+        return Failure($"GitHub {reason}（HTTP {status}）。{explanation}", retryAt, limited: true);
+    }
+
+    private static long? ReadCount(HttpResponseHeaders headers, string name) =>
+        headers.TryGetValues(name, out var values)
+        && long.TryParse(values.FirstOrDefault()?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count)
+            ? count : null;
+
+    private static string ErrorMessage(string body)
+    {
+        if (!body.AsSpan().TrimStart().StartsWith("{")) return body;
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
+                ? message.GetString()! : string.Empty;
+        }
+        catch (JsonException) { return string.Empty; }
     }
 
     private AppUpdateCheck Failure(string reason, DateTimeOffset? retryAt = null, bool limited = false)
@@ -198,9 +234,15 @@ public sealed class AppUpdateService
             _backoffStep = Math.Min(_backoffStep + 1, 4);
         }
         _failureReason = reason;
-        var message = $"{reason}可于本地时间 {LocalTime(retryAt.Value)} 重试。";
+        _retryAt = retryAt;
+        return DescribeFailure(reason, retryAt.Value);
+    }
+
+    private AppUpdateCheck DescribeFailure(string reason, DateTimeOffset retryAt)
+    {
+        var message = $"{reason}可于本地时间 {LocalTime(retryAt)} 重试，也可打开官方发布页。";
         if (_release is not null) message += $" 上次确认的 Release 为 {_release.Tag}（{LocalTime(_verifiedAt)}）。";
-        return _failure = new AppUpdateCheck(false, CurrentVersion, _release?.Tag.TrimStart('v', 'V') ?? string.Empty,
+        return new AppUpdateCheck(false, CurrentVersion, _release?.Tag.TrimStart('v', 'V') ?? string.Empty,
             OfficialReleasePage, null, null, message, retryAt);
     }
 
@@ -208,16 +250,14 @@ public sealed class AppUpdateService
 
     private void LoadCache()
     {
-        var now = _clock.GetUtcNow();
-        var entry = GitHubReleaseCache.Read(_cachePath, now);
+        var entry = GitHubReleaseCache.Read(_cachePath);
         if (entry is null) return;
         _release = entry.Release;
         _verifiedAt = entry.VerifiedAt;
         if (EntityTagHeaderValue.TryParse(entry.ETag, out var etag) && etag.Tag != "*") _etag = etag;
         _backoffStep = Math.Clamp(entry.BackoffStep, 0, 4);
         _failureReason = entry.FailureReason;
-        if (entry.RetryAt > now && !string.IsNullOrWhiteSpace(entry.FailureReason))
-            Failure(entry.FailureReason, entry.RetryAt);
+        if (!string.IsNullOrWhiteSpace(entry.FailureReason)) _retryAt = entry.RetryAt;
     }
 
     private static GitHubRelease ParseRelease(string body)

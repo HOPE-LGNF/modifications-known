@@ -20,7 +20,8 @@ public partial class ConfirmDialog : DialogWindow
         string cancelText,
         bool showCancel,
         bool danger = false,
-        string? warning = null)
+        string? warning = null,
+        bool preferCancel = false)
         : this()
     {
         PrivateTextExtension.Set(this, TitleProperty, title);
@@ -38,7 +39,18 @@ public partial class ConfirmDialog : DialogWindow
             WarningText.IsVisible = !string.IsNullOrEmpty(warning);
         }
 
-        Opened += (_, _) => ConfirmButton.Focus();
+        var primary = ConfirmButton;
+        if (showCancel && preferCancel)
+        {
+            // Keep the recommended choice on the right without inverting the dialog result.
+            Actions.Children.Move(1, 0);
+            ConfirmButton.Classes.Remove("Primary");
+            if (!danger) ConfirmButton.Classes.Add("Ghost");
+            CancelButton.Classes.Remove("Ghost");
+            CancelButton.Classes.Add("Primary");
+            primary = CancelButton;
+        }
+        Opened += (_, _) => primary.Focus();
     }
 
     private void OnConfirmClick(object? sender, RoutedEventArgs e) => Close(true);

@@ -32,7 +32,7 @@ internal sealed record GitHubRelease(string Tag, string Page, string? AssetUrl, 
 internal sealed record GitHubReleaseCache(string Feed, GitHubRelease? Release, string? ETag, DateTimeOffset VerifiedAt,
     string? FailureReason, DateTimeOffset? RetryAt, int BackoffStep)
 {
-    internal static GitHubReleaseCache? Read(string? path, DateTimeOffset now)
+    internal static GitHubReleaseCache? Read(string? path)
     {
         if (path is null || !File.Exists(path)) return null;
         try
@@ -41,7 +41,7 @@ internal sealed record GitHubReleaseCache(string Feed, GitHubRelease? Release, s
             if (stream.Length > 64 * 1024) return null;
             var entry = JsonSerializer.Deserialize<GitHubReleaseCache>(stream);
             if (entry?.Feed != GitHubRelease.LatestFeed) return null;
-            if (entry.Release?.IsValid() != true || entry.VerifiedAt > now || now - entry.VerifiedAt >= TimeSpan.FromDays(7))
+            if (entry.Release?.IsValid() != true)
                 return entry with { Release = null, ETag = null };
             return entry;
         }

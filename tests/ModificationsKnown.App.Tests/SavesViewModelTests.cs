@@ -265,7 +265,7 @@ internal sealed class SavePageDialogs(Action? retarget = null) : IUserDialogServ
     public bool Confirmed { get; private set; }
     public bool Confirm { get; set; } = true;
     public string Message { get; private set; } = string.Empty;
-    public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消")
+    public Task<bool> ConfirmAsync(string title, string message, string confirmText = "确认", string cancelText = "取消", bool preferCancel = false)
     {
         Message = message;
         return Task.FromResult(Confirm);
