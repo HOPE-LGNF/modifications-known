@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ModificationsKnown.App.Services;
 using ModificationsKnown.App.ViewModels;
 
 namespace ModificationsKnown.App.Views;
@@ -43,6 +44,7 @@ public partial class SettingsView : UserControl
 
     private void ScrollToSection(Border section)
     {
+        SmoothWheel.Stop(SettingsScroll);
         var offset = Math.Min(section.Bounds.Y, SettingsScroll.ScrollBarMaximum.Y);
         _navigationTarget = (section, offset);
         SettingsScroll.Offset = new Vector(0, offset);
@@ -108,6 +110,7 @@ public partial class SettingsView : UserControl
                         candidate.DataContext is GameVersionRow { IsHighlighted: true } && candidate.Flyout is not null);
                 if (button is not null)
                 {
+                    SmoothWheel.Stop(SettingsScroll);
                     _navigationTarget = null;
                     button.BringIntoView();
                 }

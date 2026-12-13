@@ -20,7 +20,11 @@ namespace ModificationsKnown.App;
 
 public class App : Application
 {
-    static App() => WindowToolTips.Install();
+    static App()
+    {
+        WindowToolTips.Install();
+        SmoothWheel.Install();
+    }
 
     public static string? StartupNxmLink { get; set; }
 
