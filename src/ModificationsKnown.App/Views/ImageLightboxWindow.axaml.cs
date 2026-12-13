@@ -11,26 +11,20 @@ using Avalonia.Threading;
 namespace ModificationsKnown.App.Views;
 
 /// <summary>
-/// Full-window image viewer. The image is laid out at its natural size and
-/// scaled with min(availableW / w, availableH / h, 1) so square and panoramic
-/// images are always complete and letterboxed, never cropped or stretched.
-/// Zoom is anchored at the cursor and panning is clamped to the viewport.
+/// Zoom is display pixels per decoded image pixel. Pointer and viewport coordinates are DIPs.
 /// </summary>
 public partial class ImageLightboxWindow : Window
 {
     private const double ViewportPadding = 24;
-    private readonly Bitmap? _bitmap;
-    private readonly ScaleTransform _scaleTransform = new();
-    private readonly TranslateTransform _translateTransform = new();
-    private double _scale = 1;
-    private double _fitScale = 1;
-    private double _offsetX;
-    private double _offsetY;
-    private bool _dragging;
-    private bool _moved;
-    private Point _dragStart;
-    private double _dragOffsetX;
-    private double _dragOffsetY;
+    private const double ZoomStep = 1.15;
+    private readonly PixelSize _pixels;
+    private readonly MatrixTransform _transform = new();
+    private double _zoom = 1;
+    private bool _fitting = true;
+    private Point _offset;
+    private IPointer? _dragPointer;
+    private Point _lastPoint;
+    private bool _backdropClick;
 
     public ImageLightboxWindow()
         : this(null, string.Empty)
@@ -39,21 +33,20 @@ public partial class ImageLightboxWindow : Window
 
     public ImageLightboxWindow(Bitmap? bitmap, string caption)
     {
-        _bitmap = bitmap;
         InitializeComponent();
 
         CaptionText.Text = caption;
         if (bitmap is null) return;
 
+        _pixels = bitmap.PixelSize;
+        ResolutionText.Text = $"{_pixels.Width} × {_pixels.Height} px";
         LightboxImage.Source = bitmap;
-        LightboxImage.Width = bitmap.Size.Width;
-        LightboxImage.Height = bitmap.Size.Height;
-        LightboxImage.RenderTransform = new TransformGroup
-        {
-            Children = { _scaleTransform, _translateTransform }
-        };
+        LightboxImage.Width = _pixels.Width;
+        LightboxImage.Height = _pixels.Height;
+        LightboxImage.RenderTransform = _transform;
 
         KeyDown += OnWindowKeyDown;
+        ScalingChanged += (_, _) => Reframe(Viewport.Bounds.Size);
         Opened += (_, _) =>
         {
             FitToOwner();
@@ -74,129 +67,150 @@ public partial class ImageLightboxWindow : Window
     {
         if (Owner is not { } owner) return;
 
-        var origin = owner.PointToScreen(new Point(0, 0));
-        Position = new PixelPoint(origin.X, origin.Y);
-        Width = owner.ClientSize.Width;
-        Height = owner.ClientSize.Height;
-        Fit();
+        void Align(object? sender, EventArgs e)
+        {
+            Position = owner.PointToScreen(default);
+            Width = owner.ClientSize.Width;
+            Height = owner.ClientSize.Height;
+        }
+
+        Align(owner, EventArgs.Empty);
+        owner.SizeChanged += Align;
+        owner.PositionChanged += Align;
+        Closed += (_, _) =>
+        {
+            owner.SizeChanged -= Align;
+            owner.PositionChanged -= Align;
+        };
     }
 
-    private void Fit()
+    private Point ViewCenter => new(Viewport.Bounds.Width / 2, Viewport.Bounds.Height / 2);
+    private double Scale => _zoom / RenderScaling;
+
+    private double FitZoom()
     {
-        if (_bitmap is null) return;
+        var width = Math.Max(1, Viewport.Bounds.Width - ViewportPadding * 2);
+        var height = Math.Max(1, Viewport.Bounds.Height - ViewportPadding * 2);
+        return Math.Min(1, Math.Min(width / _pixels.Width, height / _pixels.Height) * RenderScaling);
+    }
 
-        var width = _bitmap.Size.Width;
-        var height = _bitmap.Size.Height;
-        if (width <= 0 || height <= 0) return;
-
-        var availableWidth = Math.Max(1, Viewport.Bounds.Width - ViewportPadding * 2);
-        var availableHeight = Math.Max(1, Viewport.Bounds.Height - ViewportPadding * 2);
-        _fitScale = Math.Min(1, Math.Min(availableWidth / width, availableHeight / height));
-        if (_fitScale <= 0) _fitScale = 0.01;
-
-        _scale = _fitScale;
-        _offsetX = (Viewport.Bounds.Width - width * _scale) / 2;
-        _offsetY = (Viewport.Bounds.Height - height * _scale) / 2;
+    private void Center(bool fit)
+    {
+        _fitting = fit;
+        _zoom = fit ? FitZoom() : 1;
+        _offset = ViewCenter - new Point(_pixels.Width, _pixels.Height) * (Scale / 2);
         Apply();
+    }
+
+    private static double LimitOffset(double offset, double image, double viewport)
+    {
+        // Allow blank space past every edge, keeping a reachable part of the image in view.
+        var visible = Math.Min(64, Math.Min(image, viewport / 2));
+        return Math.Clamp(offset, visible - image, viewport - visible);
     }
 
     private void Apply()
     {
-        if (_bitmap is null) return;
-
-        _scaleTransform.ScaleX = _scale;
-        _scaleTransform.ScaleY = _scale;
-        _translateTransform.X = _offsetX;
-        _translateTransform.Y = _offsetY;
-        ZoomText.Text = $"{_scale * 100:0}%";
+        var scale = Scale;
+        _offset = new Point(LimitOffset(_offset.X, _pixels.Width * scale, Viewport.Bounds.Width),
+                            LimitOffset(_offset.Y, _pixels.Height * scale, Viewport.Bounds.Height));
+        // At 1:1 avoid interpolating a pixel across two display pixels on odd-sized windows.
+        if (_zoom == 1)
+            _offset = new Point(Math.Round(_offset.X * RenderScaling), Math.Round(_offset.Y * RenderScaling)) / RenderScaling;
+        _transform.Matrix = new Matrix(scale, 0, 0, scale, _offset.X, _offset.Y);
+        ZoomText.Text = $"{(_fitting ? "适应 " : "")}{_zoom * 100:0.##}%";
     }
 
-    private void Clamp()
+    private void OnViewportSizeChanged(object? sender, SizeChangedEventArgs e) => Reframe(e.PreviousSize);
+
+    private void Reframe(Size previous)
     {
-        if (_bitmap is null) return;
+        if (_fitting)
+        {
+            Center(fit: true);
+            return;
+        }
 
-        var scaledWidth = _bitmap.Size.Width * _scale;
-        var scaledHeight = _bitmap.Size.Height * _scale;
-        var viewWidth = Viewport.Bounds.Width;
-        var viewHeight = Viewport.Bounds.Height;
-
-        _offsetX = scaledWidth <= viewWidth
-            ? (viewWidth - scaledWidth) / 2
-            : Math.Min(0, Math.Max(viewWidth - scaledWidth, _offsetX));
-
-        _offsetY = scaledHeight <= viewHeight
-            ? (viewHeight - scaledHeight) / 2
-            : Math.Min(0, Math.Max(viewHeight - scaledHeight, _offsetY));
+        // Preserve the source point at the previous center across resizing and monitor changes.
+        var centerPixel = (new Point(previous.Width / 2, previous.Height / 2) - _offset) / _transform.Matrix.M11;
+        _offset = ViewCenter - centerPixel * Scale;
+        Apply();
     }
 
-    private void OnViewportSizeChanged(object? sender, SizeChangedEventArgs e) => Fit();
+    private void ZoomAt(Point anchor, double steps)
+    {
+        // After a resize the previous manual zoom can already be below the new floor.
+        var minimum = Math.Min(_zoom, Math.Min(0.1, FitZoom() / 2));
+        var target = Math.Clamp(_zoom * Math.Pow(ZoomStep, steps), minimum, 8);
+        if (target == _zoom) return;
+
+        _backdropClick = false;
+        _fitting = false;
+        _offset = anchor - (anchor - _offset) * (target / _zoom);
+        _zoom = target;
+        Apply();
+    }
 
     private void OnPointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
-        if (_bitmap is null) return;
-
-        var target = Math.Clamp(_scale * Math.Pow(1.15, e.Delta.Y), _fitScale, 1.0);
-        if (Math.Abs(target - _scale) < 0.0001) return;
-
-        var position = e.GetPosition(Viewport);
-        var imageX = (position.X - _offsetX) / _scale;
-        var imageY = (position.Y - _offsetY) / _scale;
-        _scale = target;
-        _offsetX = position.X - imageX * _scale;
-        _offsetY = position.Y - imageY * _scale;
-        Clamp();
-        Apply();
+        ZoomAt(e.GetPosition(Viewport), e.Delta.Y);
         e.Handled = true;
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(Viewport).Properties.IsLeftButtonPressed) return;
-        _dragging = true;
-        _moved = false;
-        _dragStart = e.GetPosition(Viewport);
-        _dragOffsetX = _offsetX;
-        _dragOffsetY = _offsetY;
+        if (_dragPointer is not null || !e.GetCurrentPoint(Viewport).Properties.IsLeftButtonPressed) return;
+        _lastPoint = e.GetPosition(Viewport);
+        _backdropClick = e.Source is not Image;
+        _dragPointer = e.Pointer;
         e.Pointer.Capture(Viewport);
     }
 
     private void OnPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_dragging) return;
-
+        if (e.Pointer != _dragPointer) return;
         var position = e.GetPosition(Viewport);
-        var deltaX = position.X - _dragStart.X;
-        var deltaY = position.Y - _dragStart.Y;
-        if (Math.Abs(deltaX) + Math.Abs(deltaY) > 2) _moved = true;
+        var delta = position - _lastPoint;
+        if (_backdropClick && Math.Abs(delta.X) + Math.Abs(delta.Y) <= 2) return;
+        if (delta == default) return;
 
-        _offsetX = _dragOffsetX + deltaX;
-        _offsetY = _dragOffsetY + deltaY;
-        Clamp();
+        _backdropClick = false;
+        _fitting = false;
+        _lastPoint = position;
+        _offset += delta;
         Apply();
     }
 
+    private void OnPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) => _dragPointer = null;
+
     private void OnPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (!_dragging) return;
+        if (e.Pointer != _dragPointer || e.InitialPressMouseButton != MouseButton.Left) return;
 
-        _dragging = false;
+        // Capture redirects the release to the viewport even when the press hit the image.
+        var delta = e.GetPosition(Viewport) - _lastPoint;
+        var close = _backdropClick && Math.Abs(delta.X) + Math.Abs(delta.Y) <= 2
+            && !new Rect(LightboxImage.Bounds.Size).Contains(e.GetPosition(LightboxImage));
+        _dragPointer = null;
         e.Pointer.Capture(null);
-
-        // A click on the dark backdrop closes; a click on the image does not.
-        if (!_moved && e.Source is not Image)
-            Close();
+        if (close) Close();
     }
 
-    private void OnResetClick(object? sender, RoutedEventArgs e) => Fit();
-
+    private void OnResetClick(object? sender, RoutedEventArgs e) => Center(fit: true);
+    private void OnOriginalClick(object? sender, RoutedEventArgs e) => Center(fit: false);
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape)
+        switch (e.Key)
         {
-            Close();
-            e.Handled = true;
+            case Key.Escape: Close(); break;
+            case Key.D0 or Key.NumPad0: Center(fit: true); break;
+            case Key.D1 or Key.NumPad1: Center(fit: false); break;
+            case Key.Add or Key.OemPlus: ZoomAt(ViewCenter, 1); break;
+            case Key.Subtract or Key.OemMinus: ZoomAt(ViewCenter, -1); break;
+            default: return;
         }
+        e.Handled = true;
     }
 }

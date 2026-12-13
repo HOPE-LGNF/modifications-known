@@ -9,18 +9,23 @@
         Background="Transparent">
     <Grid Name="Root" Opacity="0" Background="#E6080B09">
         <Grid RowDefinitions="Auto,*">
-            <Border Background="#33000000" Padding="20,12">
+            <Border Background="{DynamicResource SidebarBrush}" Padding="20,12">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                     <StackPanel Spacing="2" VerticalAlignment="Center">
                         <TextBlock Name="CaptionText"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource TextPrimaryBrush}" />
-                        <TextBlock Text="滚轮缩放 · 拖拽平移 · Esc 关闭"
+                        <TextBlock Text="滚轮或 +/− 缩放 · 拖动平移 · 0 适应窗口 · 1 原始大小 · Esc 关闭"
                                    FontSize="10"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Name="ResolutionText"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" />
                         <TextBlock Name="ZoomText"
                                    FontSize="11"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
@@ -29,6 +34,11 @@
                                 Classes="Ghost"
                                 Content="适应窗口"
                                 Click="OnResetClick" />
+                        <Button Name="OriginalButton"
+                                Classes="Ghost"
+                                Content="原始大小"
+                                ToolTip.Tip="100% · 1 个图像像素对应 1 个显示像素"
+                                Click="OnOriginalClick" />
                         <Button Name="CloseButton"
                                 Classes="Ghost"
                                 Content="✕"
@@ -47,9 +57,11 @@
                   PointerPressed="OnPointerPressed"
                   PointerMoved="OnPointerMoved"
                   PointerReleased="OnPointerReleased"
+                  PointerCaptureLost="OnPointerCaptureLost"
                   PointerWheelChanged="OnPointerWheelChanged">
                 <Image Name="LightboxImage"
-                       Stretch="Uniform"
+                       Stretch="Fill"
+                       UseLayoutRounding="False"
                        HorizontalAlignment="Left"
                        VerticalAlignment="Top"
                        RenderTransformOrigin="0,0" />
